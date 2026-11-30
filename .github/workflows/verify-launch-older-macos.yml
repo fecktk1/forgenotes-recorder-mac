@@ -1,0 +1,67 @@
+name: Launch the built app on an older macOS
+
+# The app carries an app-group entitlement for its widget. An entitlement the system refuses
+# kills an app as it starts, and the release build is only checked on the newest runner.
+# This starts an already-built, notarized DMG (a draft release) on the oldest macOS runner
+# GitHub offers and sees that it stays running. Run it against a draft before publishing.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag or draft tag (untagged-...) whose DMG to start
+        required: true
+  push:
+    branches:
+      - feat/mac-widget
+    paths:
+      - .github/workflows/verify-launch-older-macos.yml
+
+permissions:
+  contents: write # drafts are only visible with write access
+
+jobs:
+  launch:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - name: Download the DMG
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # On a push this checks the draft the widget branch built on 30 Nov 2026.
+          TAG: ${{ inputs.tag || 'untagged-3927d0d55741d6ba3514' }}
+        run: |
+          sw_vers
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern ForgeNotes-Recorder.dmg --dir "$RUNNER_TEMP"
+          ls -la "$RUNNER_TEMP/ForgeNotes-Recorder.dmg"
+
+      - name: Gatekeeper, the widget, and a start that stays up
+        run: |
+          set -euo pipefail
+          mount="$(mktemp -d)"
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$RUNNER_TEMP/ForgeNotes-Recorder.dmg" >/dev/null
+          work="$(mktemp -d)"
+          cp -R "$mount/ForgeNotes Recorder.app" "$work/"
+          hdiutil detach "$mount" >/dev/null
+          app="$work/ForgeNotes Recorder.app"
+          codesign --verify --deep --strict "$app"
+          spctl --assess -vvv --type exec "$app" 2>&1 | tee "$work/spctl.txt"
+          grep -q 'source=Notarized Developer ID' "$work/spctl.txt"
+          test -d "$app/Contents/PlugIns/ForgeNotesWidget.appex" && echo "widget extension present" || echo "no widget extension in this build"
+          codesign -d --entitlements - --xml "$app" 2>/dev/null | grep -o 'application-groups' | head -1 || echo "app has no app-group entitlement"
+          mkdir -p "$work/home"
+          HOME="$work/home" "$app/Contents/MacOS/ForgeNotes Recorder" --user-data-dir="$work/profile" >"$work/out.log" 2>&1 &
+          pid=$!
+          sleep 15
+          if ! kill -0 "$pid" 2>/dev/null; then
+            echo "The app did not stay running on $(sw_vers -productVersion):" >&2
+            tail -n 30 "$work/out.log" >&2 || true
+            log show --last 2m --predicate 'eventMessage CONTAINS "ForgeNotes"' 2>/dev/null | tail -n 20 >&2 || true
+            exit 1
+          fi
+          echo "Still running after 15 s on macOS $(sw_vers -productVersion) ($(uname -m))."
+          kill "$pid" 2>/dev/null || true

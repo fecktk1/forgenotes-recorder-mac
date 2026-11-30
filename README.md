@@ -130,6 +130,15 @@ npm run analyze:recording -- <folder>     # a recording folder ("Open folder" in
 It prints, per track, whether it is silent, and for the microphone track the delay and level of
 the call audio found in it. With headphones it reports none. It only reads the files.
 
+## Quick notes
+
+A personal note (a thought, an idea) that belongs to no meeting. Press **Control+Option+N** from any app, type, and press Enter. Shift+Enter is a new line, Escape puts the panel away with the text still in it. New Note is also in the menu bar popover, the menu bar menu and the File menu.
+
+- The note is written to this computer first (`notes-outbox.json` in the app data folder) and uploaded after, so it is never lost to a dropped connection, being signed out or a quit. It is removed from this computer only when the server has it.
+- A note written while signed in is uploaded only to that account. A note written while signed out is uploaded to the account that signs in next.
+- Change the shortcut, or turn it off, in Settings under Quick notes: press Change, then the keys (a modifier other than Shift alone, with a letter, a number or a function key). If another app already holds the shortcut, ForgeNotes says so and keeps the one it had. With the usual shortcut, it takes its second choice when the first is held, and the menus show which one it got.
+- Notes are private to the account and are read at notes.thecontentforge.io under Notes.
+
 ## Development
 
 ```sh
