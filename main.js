@@ -232,8 +232,11 @@ ipcMain.handle('app:quit', (event) => {
 })
 
 // ---------- IPC: config ----------
+// Where notes are read on the web, as the config says (the shell opens a note there).
+let notesHost = ''
 ipcMain.handle('config:get', async () => {
   const cfg = await loadConfig()
+  notesHost = cfg.forgenotesHost || ''
   return {
     supabaseUrl: cfg.supabaseUrl || '',
     supabaseAnonKey: cfg.supabaseAnonKey || '',
@@ -574,6 +577,7 @@ ipcMain.handle('silence:clear', async () => {
 const shell = createShell({
   getMainWindow: () => mainWindow,
   isRecorderFrame,
+  notesHost: () => notesHost,
   handle: (channel, listener) => ipcMain.handle(channel, listener),
   getUpdater: () => autoUpdater,
   log: appendLog,
