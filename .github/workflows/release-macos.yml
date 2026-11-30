@@ -102,9 +102,31 @@ jobs:
           test -s "${{ runner.temp }}/AuthKey.p8" || { echo "APPLE_API_KEY_BASE64 decoded to nothing" >&2; exit 1; }
           head -c 4 "${{ runner.temp }}/AuthKey.p8" | grep -q -- "----" || { echo "APPLE_API_KEY_BASE64 is not a PEM key" >&2; exit 1; }
 
+      # The widget extension is native Swift, built and signed on its own before the app is
+      # packed (scripts/build-widget.sh says why). It needs the Developer ID identity before
+      # electron-builder has imported it, so it gets a throwaway keychain of its own.
+      - name: Build and sign the widget extension
+        env:
+          CSC_KEY_PASSWORD: ${{ secrets.MAC_CERT_P12_PASSWORD }}
+        run: |
+          brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
+          keychain="${{ runner.temp }}/widget-signing.keychain-db"
+          keychain_password="$(uuidgen)"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "${{ runner.temp }}/cert.p12" -k "$keychain" -P "$CSC_KEY_PASSWORD" -T /usr/bin/codesign >/dev/null
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          identity="$(security find-identity -v -p codesigning "$keychain" | awk '/Developer ID Application/ { print $2; exit }')"
+          test -n "$identity" || { echo "No Developer ID Application identity in the certificate" >&2; exit 1; }
+          WIDGET_SIGN_IDENTITY="$identity" WIDGET_SIGN_KEYCHAIN="$keychain" bash scripts/build-widget.sh
+
       - name: Build, sign, notarize and verify universal DMG
         run: npm run dist:mac
         env:
+          # A release never ships without the widget: fail in afterPack instead.
+          FORGENOTES_REQUIRE_WIDGET: '1'
           FORGENOTES_SUPABASE_ANON_KEY: ${{ secrets.FORGENOTES_SUPABASE_ANON_KEY }}
           # Developer ID certificate. electron-builder imports this into a throwaway
           # keychain for the job, from the file staged above.
@@ -118,7 +140,9 @@ jobs:
 
       - name: Remove signing secrets
         if: always()
-        run: rm -f "${{ runner.temp }}/AuthKey.p8" "${{ runner.temp }}/cert.p12"
+        run: |
+          rm -f "${{ runner.temp }}/AuthKey.p8" "${{ runner.temp }}/cert.p12"
+          security delete-keychain "${{ runner.temp }}/widget-signing.keychain-db" 2>/dev/null || true
 
       # Without latest-mac.yml every installed copy silently stops updating, and nothing
       # else in the job would fail. Check for it explicitly.

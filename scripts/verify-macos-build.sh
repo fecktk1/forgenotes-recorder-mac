@@ -109,6 +109,64 @@ while IFS= read -r -d '' candidate; do
   fi
 done < <(find "$app_path/Contents" -type f -perm -111 -print0)
 
+# The widget extension: there, signed by the same team with the Hardened Runtime, sandboxed
+# (the system loads no widget that is not), and in the group the app writes to. The app
+# itself must carry the group too, or macOS 15 asks about every write.
+widget_path="$app_path/Contents/PlugIns/ForgeNotesWidget.appex"
+if [[ ! -d "$widget_path" ]]; then
+  echo "The widget extension is not in the app: $widget_path" >&2
+  exit 1
+fi
+codesign --verify --strict --verbose=2 "$widget_path"
+widget_details="$(codesign -d --verbose=4 "$widget_path" 2>&1)"
+if ! grep -q "^TeamIdentifier=${expected_team_id}$" <<<"$widget_details" || ! grep -q 'flags=.*runtime' <<<"$widget_details"; then
+  echo "The widget extension is not signed by team ${expected_team_id} with the Hardened Runtime." >&2
+  grep -E '^(TeamIdentifier|CodeDirectory|Authority)=' <<<"$widget_details" >&2 || true
+  exit 1
+fi
+widget_entitlements="$(codesign -d --entitlements - --xml "$widget_path" 2>/dev/null || true)"
+app_entitlements="$(codesign -d --entitlements - --xml "$app_path" 2>/dev/null || true)"
+widget_group="${expected_team_id}.io.thecontentforge.forgenotes"
+if [[ "$widget_entitlements" != *"com.apple.security.app-sandbox"* || "$widget_entitlements" != *"$widget_group"* ]]; then
+  echo "The widget extension is not sandboxed in group $widget_group." >&2
+  exit 1
+fi
+if [[ "$app_entitlements" != *"$widget_group"* ]]; then
+  echo "The app is not in the widget's group ($widget_group)." >&2
+  exit 1
+fi
+widget_bundle_id="$(plutil -extract CFBundleIdentifier raw -o - "$widget_path/Contents/Info.plist")"
+if [[ "$widget_bundle_id" != "${expected_bundle_id}.widget" ]]; then
+  echo "Unexpected widget bundle identifier: $widget_bundle_id" >&2
+  exit 1
+fi
+url_scheme="$(plutil -extract CFBundleURLTypes.0.CFBundleURLSchemes.0 raw -o - "$app_path/Contents/Info.plist" 2>/dev/null || true)"
+if [[ "$url_scheme" != "forgenotes-recorder" ]]; then
+  echo "The app does not declare the forgenotes-recorder link scheme (found: ${url_scheme:-none})." >&2
+  exit 1
+fi
+
+# An entitlement the system refuses kills the app as it starts, signed and notarized or
+# not. Start it from a copy (the image is read-only) and see that it is still running.
+launch_dir="$(mktemp -d "${TMPDIR:-/tmp}/forgenotes-launch.XXXXXX")"
+cp -R "$app_path" "$launch_dir/"
+launch_home="$launch_dir/home"
+mkdir -p "$launch_home"
+HOME="$launch_home" "$launch_dir/$app_name/Contents/MacOS/ForgeNotes Recorder" --user-data-dir="$launch_dir/profile" >"$launch_dir/out.log" 2>&1 &
+launch_pid=$!
+sleep 12
+if ! kill -0 "$launch_pid" 2>/dev/null; then
+  echo "The app did not stay running (an entitlement the system refuses does this):" >&2
+  tail -n 20 "$launch_dir/out.log" >&2 || true
+  log show --last 1m --predicate 'eventMessage CONTAINS "ForgeNotes" AND (process == "amfid" OR process == "kernel")' 2>/dev/null | tail -n 15 >&2 || true
+  rm -rf "$launch_dir"
+  exit 1
+fi
+kill "$launch_pid" 2>/dev/null || true
+wait "$launch_pid" 2>/dev/null || true
+rm -rf "$launch_dir"
+echo "Widget: in the app, sandboxed, in group $widget_group; the app starts and stays running."
+
 if [[ "$mach_count" -eq 0 ]]; then
   echo "No Mach-O executables found in app bundle." >&2
   exit 1

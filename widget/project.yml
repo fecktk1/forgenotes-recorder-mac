@@ -1,0 +1,41 @@
+# The macOS widget extension, built on its own (scripts/build-widget.sh) and copied into the
+# Electron app's Contents/PlugIns by scripts/after-pack.cjs. XcodeGen turns this into an
+# Xcode project; nothing here is opened by hand.
+name: ForgeNotesWidget
+options:
+  deploymentTarget:
+    macOS: "14.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    # Signed afterwards, by the build script, with the Developer ID identity.
+    CODE_SIGNING_ALLOWED: "NO"
+    CODE_SIGNING_REQUIRED: "NO"
+    CODE_SIGN_IDENTITY: ""
+targets:
+  ForgeNotesWidget:
+    type: app-extension
+    platform: macOS
+    sources:
+      - Sources
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: ForgeNotes
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        # An extension's identifier starts with its app's.
+        PRODUCT_BUNDLE_IDENTIFIER: io.thecontentforge.forgenotes.recorder.mac.widget
+        PRODUCT_NAME: ForgeNotesWidget
+        GENERATE_INFOPLIST_FILE: "NO"
+        SKIP_INSTALL: "NO"
+        ARCHS: arm64 x86_64
+        ONLY_ACTIVE_ARCH: "NO"

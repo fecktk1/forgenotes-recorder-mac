@@ -3,3 +3,7 @@ release/
 config.json
 *.log
 .DS_Store
+# The widget extension: generated project and build output
+widget/ForgeNotesWidget.xcodeproj/
+widget/Info.plist
+build/widget/
