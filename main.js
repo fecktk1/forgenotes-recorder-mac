@@ -573,11 +573,25 @@ ipcMain.handle('silence:clear', async () => {
 })
 
 // ---------- the app around the recorder window ----------
+// The app group shared with the widget extension (build/entitlements.mac.plist).
+const WIDGET_GROUP = 'X36AQ2X3XN.io.thecontentforge.forgenotes'
+
 // Menu bar icon and popover, the floating bar, the menus and Check for Updates (shell.js).
 const shell = createShell({
   getMainWindow: () => mainWindow,
   isRecorderFrame,
   notesHost: () => notesHost,
+  // The widget extension (widget/) reads this file from the group folder it shares with
+  // the app. Replaced whole, so the widget never reads half of one.
+  writeNotesSnapshot: (snapshot) => {
+    // `fs` in this file is the promise API; this small write is done in one go.
+    const sync = require('node:fs')
+    const folder = path.join(require('node:os').homedir(), 'Library', 'Group Containers', WIDGET_GROUP)
+    sync.mkdirSync(folder, { recursive: true })
+    const file = path.join(folder, 'notes-widget.json')
+    sync.writeFileSync(`${file}.tmp`, JSON.stringify(snapshot))
+    sync.renameSync(`${file}.tmp`, file)
+  },
   handle: (channel, listener) => ipcMain.handle(channel, listener),
   getUpdater: () => autoUpdater,
   log: appendLog,

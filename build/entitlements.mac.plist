@@ -24,5 +24,15 @@
        screen capture: the app never asks for a video source. -->
   <key>com.apple.security.device.audio-input</key>
   <true/>
+
+  <!-- The folder the app shares with its widget extension (widget/widget.entitlements names
+       the same group). The app writes one small file there: the few latest notes' ids,
+       titles and times. The team prefix makes this a macOS-style group, which a Developer
+       ID app may use with no provisioning profile; without the entitlement macOS 15 asks
+       the person whether the app may "access data from other apps" every time it writes. -->
+  <key>com.apple.security.application-groups</key>
+  <array>
+    <string>X36AQ2X3XN.io.thecontentforge.forgenotes</string>
+  </array>
 </dict>
 </plist>
