@@ -650,7 +650,9 @@ function renderNativeAudioState(state) {
   // A check can finish after the user has moved to the room setup or to BlackHole: the
   // device-check row then belongs to that setup and is left alone.
   if (captureProfile() === 'remote_dual_track' && systemAudioChoice().path === 'native') {
-    setPreflightRow('system', copy.row, 'Call audio', copy.text)
+    // The steps are written once, beside their buttons above; the check's row points to them,
+    // so a narrow window is not asked to hold the same paragraph twice.
+    setPreflightRow('system', copy.row, 'Call audio', copy.allow || copy.settings ? 'See the steps above.' : copy.text)
   }
   $('native-audio-allow').classList.toggle('hidden', !copy.allow)
   $('native-audio-settings').classList.toggle('hidden', !copy.settings)
@@ -713,7 +715,8 @@ function checkNativeAudio({ interactive = false } = {}) {
     }
     return applyNativeOutcome(outcome)
   }
-  nativeCheck = run().finally(() => { nativeCheck = null })
+  // The muted line before Start makes no claim about call audio until this has an answer.
+  nativeCheck = run().finally(() => { nativeCheck = null; renderMute() })
   return nativeCheck
 }
 
@@ -1297,6 +1300,14 @@ function setMicTracks(current, enabled) {
   for (const track of current.micStream ? current.micStream.getAudioTracks() : []) track.enabled = enabled
 }
 
+// Call audio right now: 'live' (being recorded), 'starting' (asked for, or reconnecting, with
+// no answer yet: nothing is claimed either way) or 'none'.
+function callAudioState(current) {
+  if (!current || current.systemPath === 'none') return 'none'
+  if (current.systemOpening || (current.reacquiring && current.reacquiring.system)) return 'starting'
+  return callAudioLive(current) ? 'live' : 'none'
+}
+
 // Call audio is being recorded right now.
 function callAudioLive(current) {
   if (!current || current.systemPath === 'none' || current.systemOpening || !streamLive(current.systemStream)) return false
@@ -1349,11 +1360,14 @@ function toggleMute() {
 // Before Start: will the next recording have call audio to keep recording? The same answer
 // the device check gives: a call-audio row that fails or warns (permission denied, no source)
 // means it will not.
+// 'checking' while the check (or the question to macOS) has no answer yet: no claim then.
 function callAudioExpected() {
   const path = systemAudioChoice().path
   if (!(path === 'native' || (path === 'blackhole' && Boolean($('system-source') && $('system-source').value)))) return false
+  if (nativeCheck) return 'checking'
   const row = document.getElementById('pf-system')
-  return !(row && (row.classList.contains('fail') || row.classList.contains('warn')))
+  if (!row || row.classList.contains('checking')) return 'checking'
+  return !(row.classList.contains('fail') || row.classList.contains('warn'))
 }
 
 // Said in words wherever it is seen: the button, a sentence, and the microphone's meter.
@@ -1369,7 +1383,7 @@ function renderMute() {
   // Before Start the sentence belongs beside the record controls, which are there only once
   // someone has signed in or chosen to record without an account: never on the sign-in screen.
   const signedIn = !$('recorder-view').classList.contains('hidden')
-  const text = !muted ? '' : current ? FnMicMute.mutedSentence(callAudioLive(current)) : signedIn ? FnMicMute.armedSentence(callAudioExpected()) : ''
+  const text = !muted ? '' : current ? FnMicMute.mutedSentence(callAudioState(current)) : signedIn ? FnMicMute.armedSentence(callAudioExpected()) : ''
   const state = $('mute-state')
   if (state.textContent !== text) state.textContent = text
   state.classList.toggle('hidden', !text)
@@ -1387,7 +1401,7 @@ function renderMute() {
 // is being recorded (mic-mute.js). Unmuted, they read as they were said.
 const CALL_AUDIO_WORDS = ['status', 'cap-system', 'capture-note']
 function mutedWithoutCall() {
-  return Boolean(rec) && Boolean(rec.mute) && rec.mute.muted() && !callAudioLive(rec)
+  return Boolean(rec) && Boolean(rec.mute) && rec.mute.muted() && callAudioState(rec) !== 'live'
 }
 function sayCallAudio(el, words) {
   el.dataset.said = words
