@@ -18,7 +18,7 @@
     "test:media-runtime": "electron scripts/test-media-runtime.cjs && electron scripts/test-call-audio-runtime.cjs",
     "test:capture-runtime": "electron scripts/test-capture-runtime.cjs",
     "test:layout": "electron scripts/test-layout.cjs",
-    "test:surfaces": "electron scripts/test-shell.cjs && electron scripts/test-calendar-ui.cjs",
+    "test:surfaces": "electron scripts/test-shell.cjs && electron scripts/test-calendar-ui.cjs && electron scripts/test-live-captions-scroll.cjs",
     "test:playback": "electron scripts/test-playback.cjs",
     "test:recorder-ui": "electron scripts/test-recorder-ui.cjs && electron scripts/test-recorder-ui.cjs --old-macos",
     "analyze:recording": "electron scripts/analyze-recording.cjs",
