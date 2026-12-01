@@ -425,8 +425,10 @@ const store = () => recordingStore(REC_DIR())
 let recordings
 const localStore = () => recordings || (recordings = store())
 ipcMain.handle('rec:checkpoint', (_e, { localId, meta, segment }) => localStore().checkpoint(localId, meta, segment))
-// details: { endedAt, stopReason }, filtered by recording-store's finishDetails.
+// details: { endedAt, stopReason, micMutedSpans }, filtered by recording-store's finishDetails.
 ipcMain.handle('rec:finish', (_e, { localId, details } = {}) => localStore().finish(localId, details))
+// The stretches in which the microphone was muted, kept as soon as they change (mic-mute.js).
+ipcMain.handle('rec:mute-spans', (_e, { localId, spans } = {}) => localStore().setMutedSpans(localId, spans))
 ipcMain.handle('rec:uploaded', (_e, { localId, sessionId }) => localStore().update(localId, { state: 'uploaded', sessionId }))
 ipcMain.handle('rec:segment', (_e, { localId, segment }) => localStore().readSegment(localId, segment))
 ipcMain.handle('rec:playback', (_e, localId) => localStore().playback(localId))

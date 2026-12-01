@@ -2,6 +2,24 @@
 
 This repository ships macOS only. Windows ships separately from `fecktk1/forgenotes-recorder`.
 
+## Version 0.17.0 (not released)
+
+- **Mute my microphone** for Online call recordings: the call audio keeps recording while nothing from your microphone is saved. In the window, the menu bar popover and the floating bar, one click either way, and ⌃⌥M (Control+Option+M) from any app during a call recording (⌃⌥⌘M when that is taken). Every surface says "Microphone muted. Call audio is still recording." ("Nothing is being recorded." when the call audio could not be captured).
+- **Start with my microphone muted** in Settings > Microphone (off by default), for every Online call recording, calendar ones included.
+- In person recordings have no mute (Pause is there for that).
+- The microphone track is disabled, not closed: it records digital silence on the recording's clock, and both tracks start a new segment at each mute and unmute. Stop on silence listens to the call while muted and stands still when muted with no call audio.
+- The muted stretches are kept with the recording (they survive a crash) and sent as `mic_muted_spans` with finalize, `[]` when never muted. No other request changes.
+- New shared file `renderer/mic-mute.js` (tested by `scripts/test-mic-mute.cjs`, and in the real app by `scripts/test-mute-runtime.cjs`).
+
+Notes for the GitHub release (paste-ready):
+
+```
+ForgeNotes Recorder 0.17.0 for Mac
+
+- Mute your microphone during an online call: the call audio keeps recording and nothing from your microphone is saved. Use the Mute button in the window, the menu bar or the floating bar, or press ⌃⌥M from any app.
+- Optional: start every online call with your microphone muted. Turn it on in Settings > Microphone.
+```
+
 ## Version 0.16.0
 
 Meeting reminders from your calendar. For people whose calendar is connected in ForgeNotes on the web (calendar sync is part of Pro); without it the app behaves as before.
