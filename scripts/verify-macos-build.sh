@@ -40,6 +40,17 @@ if [[ ! -d "$app_path" ]]; then
   exit 1
 fi
 
+# What package.json build.files leaves out must not be in the app: onnxruntime-node and the
+# packages only it needs, tar among them (scripts/audit-gate.mjs excepts tar's advisory on
+# that ground, and checks build.files; this checks the app itself).
+asar_list="$(npx --no-install @electron/asar list "$app_path/Contents/Resources/app.asar")"
+for left_out in onnxruntime-node tar global-agent sharp; do
+  if grep -q "^/node_modules/${left_out}/" <<<"$asar_list"; then
+    echo "The app contains node_modules/${left_out}, which package.json build.files leaves out." >&2
+    exit 1
+  fi
+done
+
 codesign --verify --deep --strict --verbose=2 "$app_path"
 
 signature_details="$(codesign -d --verbose=4 "$app_path" 2>&1)"
