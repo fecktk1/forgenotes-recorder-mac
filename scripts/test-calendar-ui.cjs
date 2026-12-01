@@ -197,10 +197,16 @@ app.whenReady().then(async () => {
   await run(main, `document.getElementById('calendar-auto-start').checked = true; true`)
   await run(main, `document.getElementById('calendar-auto-start').click(); true`)
   await until('the setting to be saved', () => calendar.getSettings().autoStart === false)
+  // The page disables both switches until main has answered the last save, and a click on a
+  // disabled switch does nothing: wait for it, or this races the reply (it did on macOS CI).
+  await until('the reminders switch to be usable', () => run(main, `!document.getElementById('calendar-remind').disabled`))
   await run(main, `document.getElementById('calendar-remind').click(); true`)
   await until('reminders off', () => calendar.getSettings().remind === false)
   assert.equal(await run(main, `document.getElementById('calendar-auto-start').disabled`), true, 'recording by itself needs the reminders')
   assert.deepEqual(calendar.upcoming(), [], 'reminders off: no list')
+  // The page disables both switches until main has answered the last save, and a click on a
+  // disabled switch does nothing: wait for it, or this races the reply (it did on macOS CI).
+  await until('the reminders switch to be usable', () => run(main, `!document.getElementById('calendar-remind').disabled`))
   await run(main, `document.getElementById('calendar-remind').click(); true`)
   await until('reminders on', () => calendar.getSettings().remind === true)
   step('Settings turns both on and off')
