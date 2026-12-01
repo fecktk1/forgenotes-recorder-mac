@@ -166,6 +166,7 @@ function setAuth(data) {
   }
   window.desktop.secureSet(data.refresh_token)
   window.desktop.noteAccount?.(auth.user_id || null)
+  shareCalendarSession()
   scheduleNoteSnapshot(1500)
   void analytics?.identify(auth.user_id).then(value => { $('analytics-choice').checked = value })
 }
@@ -182,6 +183,7 @@ async function signOut() {
   auth = null
   window.desktop.noteAccount?.(null)
   window.desktop.noteSnapshot?.([])
+  shareCalendarSession()
   stopPreflightMeter()
   await window.desktop.secureClear()
   hide('recorder-view')
@@ -293,6 +295,66 @@ window.desktop.onShellCommand?.(async (command) => {
     answer(false, e && e.httpStatus ? `${e.httpStatus} ${String(e.message || '').slice(0, 60)}` : 'offline')
   }
 })
+
+// ---------------------------------------------------------------- meetings from the calendar
+// Main asks ForgeNotes for the next meetings (calendar-reminders.js) with this page's access
+// token: handed over whenever it changes, null when signed out, and renewed when main asks.
+// Main never renews the sign-in itself, so the two never compete for one refresh token.
+function shareCalendarSession() {
+  window.desktop.calendarSession?.(auth && auth.user_id
+    ? { userId: auth.user_id, accessToken: auth.access_token, expiresAt: auth.expires_at }
+    : null)
+}
+window.desktop.onCalendarSessionRequest?.(async () => {
+  if (auth) {
+    try { await getToken() } catch { /* answered with what is held; the next try renews */ }
+  }
+  shareCalendarSession()
+})
+
+// A meeting began (recording by itself), or the person chose Record on its reminder or in
+// the popover: record it in the Online call setup, titled after the meeting. Signed out, or
+// with a recording already running or starting, nothing happens.
+window.desktop.onShellCommand?.(async (command) => {
+  if (!command || command.type !== 'meeting-record') return
+  if (!auth || rec || starting || $('recorder-view').classList.contains('hidden')) return
+  if (captureProfile() !== 'remote_dual_track') setCaptureProfile('remote_dual_track', { check: false })
+  const source = String(command.source || '')
+  if (source && [...$('source').options].some((option) => option.value === source)) $('source').value = source
+  $('title').value = String(command.title || '').slice(0, 200)
+  window.fnLayout?.changed()
+  await startRecording()
+})
+
+// Settings: reminders (on unless turned off) and recording by itself (off unless turned on).
+// Main keeps both; recording by itself needs the reminders on.
+function wireCalendarSettings() {
+  const remind = $('calendar-remind')
+  const auto = $('calendar-auto-start')
+  if (!remind || !auto || !window.desktop.calendarSettings) return
+  const draw = (settings) => {
+    if (!settings) return
+    remind.checked = settings.remind !== false
+    auto.checked = settings.autoStart === true
+    auto.disabled = !remind.checked
+  }
+  const save = async (patch) => {
+    remind.disabled = true
+    auto.disabled = true
+    try {
+      draw(await window.desktop.calendarSettings(patch))
+    } catch (e) {
+      void diag(`calendar settings could not be saved: ${(e && e.message) || e}`)
+      draw(await window.desktop.calendarSettings().catch(() => null))
+    } finally {
+      remind.disabled = false
+      auto.disabled = !remind.checked
+    }
+  }
+  remind.onchange = () => { void save({ remind: remind.checked }) }
+  auto.onchange = () => { void save({ autoStart: auto.checked }) }
+  window.desktop.calendarSettings().then(draw).catch(() => {})
+}
 
 // ---------------------------------------------------------------- recorder view
 async function enterRecorder() {
@@ -674,6 +736,9 @@ function stopPreflightMeter() {
 
 function startPreflightMeter(stream) {
   stopPreflightMeter()
+  // A check that finished after Start (a meeting starting by itself right after the setup
+  // changed) must not keep a second microphone stream open under the recording.
+  if (rec || starting) { stream.getTracks().forEach((t) => t.stop()); return }
   let ctx
   try { ctx = new AudioContext() } catch { return }
   const src = ctx.createMediaStreamSource(stream)
@@ -2500,6 +2565,7 @@ function wireEvents() {
     try { localStorage.setItem(ANNOUNCE_VOICE_KEY, e.target.value) } catch { /* applies to this session only */ }
   }
   $('announce-preview').onclick = previewAnnounceVoice
+  wireCalendarSettings()
   // Read the voice list now so the picker is filled long before recording starts.
   announceVoicesLoaded = loadAnnounceVoices()
   $('local-record-btn').onclick = enterRecorder

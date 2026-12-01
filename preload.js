@@ -27,6 +27,17 @@ contextBridge.exposeInMainWorld('desktop', {
 
   getConfig: () => ipcRenderer.invoke('config:get'),
 
+  // Meeting reminders from the calendar (calendar-reminders.js in main). The page holds the
+  // sign-in: it hands main the current access token ({ userId, accessToken, expiresAt } or
+  // null when signed out) and a fresh one when main asks. The settings are { remind, autoStart }.
+  calendarSession: (session) => ipcRenderer.send('calendar:session', session),
+  onCalendarSessionRequest: (cb) => {
+    const handler = () => cb()
+    ipcRenderer.on('calendar:session-request', handler)
+    return () => ipcRenderer.removeListener('calendar:session-request', handler)
+  },
+  calendarSettings: (patch) => ipcRenderer.invoke('calendar:settings', patch),
+
   // Call audio: whether this Mac can record it natively (macOS 14.2+), and a button target
   // for the System Settings pane that lists the apps allowed to record system audio.
   systemAudioInfo: () => ipcRenderer.invoke('system-audio:info'),

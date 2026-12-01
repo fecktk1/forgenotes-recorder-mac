@@ -139,6 +139,18 @@ A personal note (a thought, an idea) that belongs to no meeting. Press **Control
 - Change the shortcut, or turn it off, in Settings under Quick notes: press Change, then the keys (a modifier other than Shift alone, with a letter, a number or a function key). If another app already holds the shortcut, ForgeNotes says so and keeps the one it had. With the usual shortcut, it takes its second choice when the first is held, and the menus show which one it got.
 - Notes are private to the account and are read at notes.thecontentforge.io under Notes.
 
+## Meeting reminders
+
+When your Google or Outlook calendar is connected in ForgeNotes on the web (calendar sync is part of Pro), the app reminds you about meetings on this Mac. Nobody else is involved and nothing is added to the call: the recording is made on this Mac, as with Start.
+
+- A minute before a meeting with at least one other person, a notification asks "<title> is starting. Record?". Record (shown when notifications from ForgeNotes Recorder are set to Alerts in System Settings, Notifications) or a click on the notification starts recording in the Online call setup, titled after the meeting, with Source set from a Zoom or Google Meet link.
+- No reminder for a declined meeting, an all-day event, an event with nobody else invited, a meeting already recorded, or while a recording is running. Each meeting is reminded about once; one moved to another time is reminded about again.
+- With **Start recording automatically when a meeting begins** on (Settings, Calendar; off unless chosen), a meeting you accepted or organise starts recording at its start time without a click, the announcement plays as it does for any recording, and a notification says it started. Never when signed out.
+- The next three meetings are in the menu bar popover, each with Record.
+- The app asks ForgeNotes for the next day's meetings every five minutes while signed in, when it comes forward and when the Mac wakes. A failed request is tried again later, waiting longer each time. Turning **Meeting reminders from your calendar** off stops this. The choices are kept in `calendar-reminders.json` in the app data folder.
+
+Which meeting and when is decided in `calendar-schedule.js` (no Electron, tested by `scripts/test-calendar-schedule.cjs`); `calendar-reminders.js` runs it in the main process.
+
 ## Development
 
 ```sh
