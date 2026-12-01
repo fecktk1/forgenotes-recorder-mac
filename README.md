@@ -134,7 +134,7 @@ the call audio found in it. With headphones it reports none. It only reads the f
 
 For an **Online call**, where the app records two tracks: your microphone and the call audio. Mute stops your microphone being recorded while the call audio carries on, for someone who listens without speaking: a phone call or a person in the room stays out of the meeting.
 
-- **Mute microphone** is under the record button, in the menu bar popover and in the bar that floats over the call. One click mutes, one click unmutes. Before Start it chooses whether the recording starts muted. **⌃⌥M (Control+Option+M)** mutes and unmutes from any app while a call is being recorded (⌃⌥⌘M when another app holds it; Settings > Microphone says which). The shortcut is held only during a call recording.
+- **Mute microphone** is under the record button, in the menu bar popover and in the bar that floats over the call. One click mutes, one click unmutes. Before Start it chooses whether the recording starts muted. **⌃⌥M (Control+Option+M)** mutes and unmutes from any app while a call is being recorded. Settings > Microphone chooses the shortcut: ⌃⌥M, ⌃⌥⌘M, or Off. The app never switches to the other keys by itself. macOS cannot tell an app when another app takes the same keys, so if the shortcut does nothing, choose the other one. The shortcut is held only during a call recording.
 - While muted, the window, the floating bar, the popover and the menu bar (the timer reads "Muted") say "Microphone muted. Call audio is still recording." If the call audio could not be captured, they say "Microphone muted. Nothing is being recorded." Mute stays available then, and the app never unmutes by itself.
 - **Start with my microphone muted** (Settings > Microphone, off by default) applies to every Online call recording however it starts, the calendar's included. Nothing else is remembered: each recording starts from that setting.
 - In person recordings have one microphone and nothing else, so there is no Mute: use Pause.
@@ -202,6 +202,11 @@ publishable key, taken from `FORGENOTES_SUPABASE_ANON_KEY` or from an existing `
 refuses anything that is not a publishable key (`sb_publishable_…`): a secret key or a legacy JWT
 stops it. `config.json` is ignored by Git and is packed into the app, so the build signs in to
 the same project as a release. Run it again after changing the key.
+
+On a Mac with neither `FORGENOTES_SUPABASE_ANON_KEY` set nor a `config.json`, `prepare:config` stops
+with an error and writes nothing, and the dev build then shows "Setup needed": it cannot sign in
+or upload. **Record without signing in** still works in that build: recording, muting, playback
+and the files on disk are the same, so everything that does not need the server can be checked.
 
 `pack:mac:dev` builds an ad-hoc signed app with its own name and bundle identifier
 (`ForgeNotes Recorder Dev`), so its permissions, recordings and sign-in stay separate from an

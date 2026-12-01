@@ -734,6 +734,7 @@ function setPreflightRow(id, state, label, detail) {
   row.querySelector('.pf-ic').textContent = { checking: '…', ok: '✓', warn: '!', fail: '✕', skip: '–' }[state] || '…'
   row.querySelector('.pf-label').textContent = label
   row.querySelector('.pf-detail').textContent = detail
+  renderMute()
 }
 
 function stopPreflightMeter() {
@@ -1345,10 +1346,14 @@ function toggleMute() {
   setMicMuted(current, !current.mute.muted())
 }
 
-// Before Start: will the next recording have call audio to keep recording?
+// Before Start: will the next recording have call audio to keep recording? The same answer
+// the device check gives: a call-audio row that fails or warns (permission denied, no source)
+// means it will not.
 function callAudioExpected() {
   const path = systemAudioChoice().path
-  return path === 'native' || (path === 'blackhole' && Boolean($('system-source') && $('system-source').value))
+  if (!(path === 'native' || (path === 'blackhole' && Boolean($('system-source') && $('system-source').value)))) return false
+  const row = document.getElementById('pf-system')
+  return !(row && (row.classList.contains('fail') || row.classList.contains('warn')))
 }
 
 // Said in words wherever it is seen: the button, a sentence, and the microphone's meter.
@@ -2115,6 +2120,9 @@ async function stopRecording(reason = 'manual') {
   const noCallAudio = current.systemPath !== 'none' && !current.heard.system &&
     (!current.hadSystemStream || systemLost || (current.levelWatched && offsetNow(current) >= SA.FINAL_SILENCE_MIN_MS))
   const systemPathUsed = current.systemPath
+  // How much of it the microphone was muted for, from the stretches kept with the recording.
+  const lengthMs = offsetNow(current)
+  const mutedMs = FnMicMute.mutedMsOf(current.meta.micMutedSpans, lengthMs)
   stopCaptureWatch(current)
   if (current.meters) current.meters.stop()
   hide('meters')
@@ -2162,7 +2170,7 @@ async function stopRecording(reason = 'manual') {
   setStatus('Saved on this device. Play or upload it from Recordings.', 'ok')
   // Said once more at the end, where it stays on screen: a recording with no call audio.
   if (noCallAudio) {
-    setCaptureNote({ level: 'warn', text: SA.noCallAudioSummary(systemPathUsed) })
+    setCaptureNote({ level: 'warn', text: SA.noCallAudioSummary(systemPathUsed, FnMicMute.noCallAudioHead({ mutedMs, lengthMs })) })
     await diag(`capture: recording ${localId} ended with no call audio (${systemPathUsed})`)
   } else {
     setCaptureNote(null)
