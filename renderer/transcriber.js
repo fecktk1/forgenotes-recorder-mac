@@ -27,6 +27,11 @@ import { pipeline, env } from '../node_modules/@huggingface/transformers/dist/tr
 // Models come from the HF hub and cache in the profile's Cache Storage; nothing is bundled.
 env.allowLocalModels = false
 
+// The speech engine's own files (ONNX Runtime's .mjs and .wasm) ship inside the app, next to
+// transformers.min.js. Without this the library fetches them from cdn.jsdelivr.net, which the
+// page's Content-Security-Policy refuses, and captions fail with "no available backend found".
+env.backends.onnx.wasm.wasmPaths = new URL('../node_modules/@huggingface/transformers/dist/', import.meta.url).href
+
 const MODEL_ID = 'onnx-community/whisper-base.en'
 /// Transcribe whatever has buffered every this-many ms. If inference is still running when
 /// the tick fires, the buffer simply keeps growing and the next run takes a bigger bite —
