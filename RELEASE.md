@@ -2,6 +2,17 @@
 
 This repository ships macOS only. Windows ships separately from `fecktk1/forgenotes-recorder`.
 
+## Version 0.16.0
+
+Meeting reminders from your calendar. For people whose calendar is connected in ForgeNotes on the web (calendar sync is part of Pro); without it the app behaves as before.
+
+- **A reminder a minute before a meeting with other people.** A notification says "<title> is starting. Record?". Record, or a click on the notification, brings ForgeNotes forward and starts recording on this Mac in the Online call setup, with the meeting's title. Never for a declined meeting, an all-day event or one with nobody else invited, never twice for one meeting, and never while a recording is running.
+- **Start recording automatically when a meeting begins** (Settings, off unless chosen): a meeting you accepted or organise starts recording at its start time, the spoken announcement plays as usual, and a notification says it started. One not answered yet gets the reminder instead.
+- **The next meetings in the menu bar popover**, each with Record.
+- Settings, Calendar: both switches. Turning reminders off stops the app asking for meetings at all.
+
+Checked on a Windows PC only: `npm test` (with the new `test-calendar-schedule.cjs` and `test-calendar-reminders.cjs`), `npm run verify`, and in Electron on Windows `test:layout` and `test:surfaces` (which now also runs `test-calendar-ui.cjs`: the popover list, a reminder answered, the popover's Record, a recording started by itself, Settings, signing out, with a stand-in server and notifications read by the test). Not checked on a Mac yet: a real notification and its Record button (alert style and banner style), the popover and Settings with macOS fonts and glass, and a recording started by itself on the native call-audio path, including the first macOS permission window.
+
 ## Version 0.14.0
 
 The app around the recorder was rebuilt (#46); capture, checkpoints and upload are unchanged.

@@ -321,6 +321,23 @@
             <p id="silence-more" class="hint hidden"></p>
           </section>
 
+          <!-- Meeting reminders from the calendar the person connected on the web (Pro). Kept in
+               main (calendar-reminders.json), which reminds and starts recordings. -->
+          <section class="group">
+            <h3>Calendar</h3>
+            <div class="list">
+              <label class="set">
+                <div class="txt"><b title="Meeting reminders from your calendar">Meeting reminders from your calendar</b><span>A minute before meetings with other people.</span></div>
+                <input id="calendar-remind" type="checkbox" checked />
+              </label>
+              <label class="set">
+                <div class="txt"><b title="Start recording automatically when a meeting begins">Start recording automatically when a meeting begins</b><span>Meetings you accepted, at their start time.</span></div>
+                <input id="calendar-auto-start" type="checkbox" />
+              </label>
+            </div>
+            <p id="calendar-hint" class="hint">Uses the calendar you connected in ForgeNotes on the web, part of Pro. Recording happens on this Mac only, and you get a notification when it starts.</p>
+          </section>
+
           <!-- Only offered where macOS can record call audio itself. -->
           <section id="group-call-audio" class="group">
             <h3>Call audio</h3>

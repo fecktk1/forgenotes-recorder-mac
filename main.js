@@ -576,6 +576,8 @@ ipcMain.handle('silence:clear', async () => {
 // The app group shared with the widget extension (build/entitlements.mac.plist).
 const WIDGET_GROUP = 'X36AQ2X3XN.io.thecontentforge.forgenotes'
 
+let calendar = null // meeting reminders from the calendar (below)
+
 // Menu bar icon and popover, the floating bar, the menus and Check for Updates (shell.js).
 const shell = createShell({
   getMainWindow: () => mainWindow,
@@ -595,6 +597,176 @@ const shell = createShell({
   handle: (channel, listener) => ipcMain.handle(channel, listener),
   getUpdater: () => autoUpdater,
   log: appendLog,
+  // The next meetings on the calendar, with Record beside each (calendar-reminders.js below).
+  meetings: () => (calendar ? calendar.upcoming() : []),
+  recordMeeting: (key) => {
+    const event = calendar && calendar.meeting(key)
+    if (event) void recordMeeting(event, { brought: false })
+  },
+})
+
+// ---------- meeting reminders from the calendar ----------
+// The calendars the person connected on the web (Pro) say when their meetings are. A minute
+// before one with other people starts, a notification asks "<title> is starting. Record?";
+// Record (or a click on the notification) starts recording it on this Mac in the Online call
+// setup, with its title. With "Start recording automatically" on, a meeting they accepted
+// starts recording by itself at its start time, and they are told it did. Recording happens
+// on this Mac only. Without calendar sync the server lists no meetings and none of this shows.
+// Which meeting and when is decided in calendar-schedule.js; this is the Electron side.
+const schedule = require('./calendar-schedule')
+const { createCalendarReminders } = require('./calendar-reminders')
+const CALENDAR_SETTINGS_FILE = () => path.join(USER_DATA(), 'calendar-reminders.json')
+const AUTO_START_WAIT_MS = 90 * 1000 // a first start can wait on the macOS call-audio window
+const SESSION_WAIT_MS = 10 * 1000
+let calendarConfig = { supabaseUrl: '', supabaseAnonKey: '' }
+const calendarNotices = new Set() // kept referenced so their click handlers are not collected
+let sessionWaiters = []
+
+function noticeShow(options, onClick) {
+  // Development only: scripts/test-calendar-ui.cjs reads the notification and answers it,
+  // since it cannot click a real one. Ignored in a packaged app.
+  if (!app.isPackaged && typeof global.__forgenotesTestNotice === 'function') {
+    global.__forgenotesTestNotice({ ...options }, onClick)
+    return null
+  }
+  if (!Notification.isSupported()) return null
+  const note = new Notification({ silent: false, ...options })
+  const done = () => { calendarNotices.delete(note) }
+  note.on('click', () => { done(); onClick() })
+  // macOS shows the buttons only for alert-style notifications; a click on the body does the same.
+  note.on('action', () => { done(); onClick() })
+  note.on('close', done)
+  note.on('failed', done)
+  calendarNotices.add(note)
+  // macOS does not always say when a notification has gone: keep the latest few only.
+  while (calendarNotices.size > 12) calendarNotices.delete(calendarNotices.values().next().value)
+  note.show()
+  return note
+}
+
+function showRecorder() {
+  if (process.platform === 'darwin') {
+    try { app.focus({ steal: true }) } catch { /* the window is shown either way */ }
+  }
+  shell.showMain()
+}
+
+// Ask the recorder page to record this meeting: the Online call setup, its title, and the
+// Source from the meeting link where it names one. The page refuses when signed out or
+// already recording. Resolves to true once a recording is running.
+async function recordMeeting(event, { brought }) {
+  const window = mainWindow
+  if (!window || window.isDestroyed()) return false
+  calendar.markHandled(event)
+  if (shell.state().recording) {
+    if (brought) showRecorder()
+    return false
+  }
+  if (brought) showRecorder()
+  window.webContents.send('shell:command', { type: 'meeting-record', title: schedule.titleOf(event), source: schedule.sourceFor(event.host) })
+  const deadline = Date.now() + AUTO_START_WAIT_MS
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    if (shell.state().recording) return true
+  }
+  return false
+}
+
+function remindAboutMeeting(event) {
+  if (shell.state().recording) return
+  const title = schedule.titleOf(event)
+  const begun = event.startsAt <= Date.now()
+  void appendLog('calendar: reminder shown for a meeting')
+  noticeShow({
+    title: `${title} ${begun ? 'has started' : 'is starting'}. Record?`,
+    body: 'Click to record it on this Mac.',
+    actions: [{ type: 'button', text: 'Record' }],
+    closeButtonText: 'Not now',
+  }, () => {
+    // Answered from Notification Center after the meeting ended: open the app, record nothing.
+    if (event.endsAt <= Date.now()) { showRecorder(); return }
+    void recordMeeting(event, { brought: true })
+  })
+}
+
+async function startMeetingByItself(event) {
+  if (!calendar || !calendar.state().signedIn) return false
+  const title = schedule.titleOf(event)
+  const ok = await recordMeeting(event, { brought: false })
+  if (ok) {
+    noticeShow({ title: 'Recording started', body: `${title} began, so ForgeNotes started recording on this Mac.` }, showRecorder)
+  } else if (!shell.state().recording) {
+    void appendLog('calendar: a meeting began but its recording did not start')
+    noticeShow({ title: 'Recording did not start', body: `${title} began. Open ForgeNotes to start recording.` }, showRecorder)
+  }
+  return ok
+}
+
+function readCalendarSettings() {
+  try {
+    return JSON.parse(require('node:fs').readFileSync(CALENDAR_SETTINGS_FILE(), 'utf8'))
+  } catch {
+    return null // first run: reminders on, recording by itself off
+  }
+}
+
+function writeCalendarSettings(settings) {
+  const sync = require('node:fs')
+  sync.mkdirSync(USER_DATA(), { recursive: true })
+  sync.writeFileSync(`${CALENDAR_SETTINGS_FILE()}.tmp`, JSON.stringify(settings))
+  sync.renameSync(`${CALENDAR_SETTINGS_FILE()}.tmp`, CALENDAR_SETTINGS_FILE())
+}
+
+// Main asks the page for the current session (it renews the token if it has to) and waits
+// for the answer, or gives up after a few seconds.
+function requestCalendarSession() {
+  const window = mainWindow
+  if (!window || window.isDestroyed()) return Promise.resolve()
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => { sessionWaiters = sessionWaiters.filter((w) => w !== finish); resolve() }, SESSION_WAIT_MS)
+    const finish = () => { clearTimeout(timer); resolve() }
+    sessionWaiters.push(finish)
+    window.webContents.send('calendar:session-request')
+  })
+}
+
+calendar = createCalendarReminders({
+  request: (url, init) => fetch(url, init),
+  supabaseUrl: () => calendarConfig.supabaseUrl,
+  apiKey: () => calendarConfig.supabaseAnonKey,
+  requestSession: requestCalendarSession,
+  isRecording: () => Boolean(shell.state().recording),
+  remind: remindAboutMeeting,
+  start: startMeetingByItself,
+  readSettings: readCalendarSettings,
+  writeSettings: writeCalendarSettings,
+  changed: () => shell.refresh(),
+  log: appendLog,
+})
+// Development and tests only, like the shell's.
+if (!app.isPackaged) global.__forgenotesCalendar = calendar
+
+// The page's session: { userId, accessToken, expiresAt (ms) }, or null when signed out. The
+// token is used only for the upcoming-meetings request and is never written anywhere.
+ipcMain.on('calendar:session', (event, session) => {
+  if (!isRecorderFrame(event.senderFrame)) return
+  const valid = session && typeof session === 'object'
+    && typeof session.userId === 'string' && /^[0-9a-f-]{36}$/i.test(session.userId)
+    && typeof session.accessToken === 'string' && session.accessToken.length < 8192
+  calendar.setSession(valid ? { userId: session.userId.toLowerCase(), accessToken: session.accessToken, expiresAt: Number(session.expiresAt) || 0 } : null)
+  const waiting = sessionWaiters
+  sessionWaiters = []
+  for (const finish of waiting) finish()
+})
+
+// Settings: nothing to read them, { remind?, autoStart? } to change them.
+ipcMain.handle('calendar:settings', (event, patch) => {
+  if (!isRecorderFrame(event.senderFrame)) return null
+  if (!patch || typeof patch !== 'object') return calendar.getSettings()
+  const next = {}
+  if (typeof patch.remind === 'boolean') next.remind = patch.remind
+  if (typeof patch.autoStart === 'boolean') next.autoStart = patch.autoStart
+  return calendar.setSettings(next)
 })
 
 // ---------- lifecycle ----------
@@ -604,7 +776,16 @@ app.whenReady().then(() => {
   createWindow()
   initAutoUpdate()
   powerMonitor.on('suspend', () => sendPower('suspend'))
-  powerMonitor.on('resume', () => sendPower('resume'))
+  powerMonitor.on('resume', () => { sendPower('resume'); calendar.poke() })
+  // Meeting reminders: the address and publishable key the page also uses, and a fresh look
+  // whenever the app comes forward or the Mac wakes.
+  void loadConfig().then((cfg) => {
+    calendarConfig = { supabaseUrl: cfg.supabaseUrl || '', supabaseAnonKey: cfg.supabaseAnonKey || '' }
+    calendar.poke()
+  })
+  app.on('activate', () => calendar.poke())
+  app.on('did-become-active', () => calendar.poke())
+  app.on('before-quit', () => calendar.stop())
 })
 
 app.on('window-all-closed', () => {
