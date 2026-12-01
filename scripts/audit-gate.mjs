@@ -18,6 +18,15 @@ export const EXCEPTIONS = {
     reason: 'ReDoS in repeated extglob patterns. No patched picomatch exists: the advisory covers every release up to 4.0.7, the latest (widened 2026-11-17). Reached only through electron-builder (@electron/rebuild, node-gyp, tinyglobby, fdir), which matches the build\'s own file patterns, never outside input.',
     reviewBy: '2027-01-15',
   },
+  // Agreed by the maintainer on 2026-12-01. This one HAS patched versions (7.1.2), but all of
+  // them were published on 28 and 29 November 2026, five releases across three major lines
+  // within six hours, so they are inside the 7-day cooldown for new packages. Upgrade on or
+  // after 8 December and remove this entry.
+  'GHSA-ghv9-86vm-4v8m': {
+    package: 'cross-spawn',
+    reason: 'Command injection on Windows when spawning batch files. Reached only through electron-builder (builder-util), which runs on the build machine with this repository as its only input. It does not ship in the app.',
+    reviewBy: '2026-12-08',
+  },
 }
 
 function advisoryId(via) {
