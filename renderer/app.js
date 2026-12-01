@@ -650,9 +650,7 @@ function renderNativeAudioState(state) {
   // A check can finish after the user has moved to the room setup or to BlackHole: the
   // device-check row then belongs to that setup and is left alone.
   if (captureProfile() === 'remote_dual_track' && systemAudioChoice().path === 'native') {
-    // The steps are written once, beside their buttons above; the check's row points to them,
-    // so a narrow window is not asked to hold the same paragraph twice.
-    setPreflightRow('system', copy.row, 'Call audio', copy.allow || copy.settings ? 'See the steps above.' : copy.text)
+    setPreflightRow('system', copy.row, 'Call audio', copy.text)
   }
   $('native-audio-allow').classList.toggle('hidden', !copy.allow)
   $('native-audio-settings').classList.toggle('hidden', !copy.settings)
