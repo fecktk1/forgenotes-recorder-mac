@@ -314,6 +314,11 @@
                 <div class="txt"><b>Upload as soon as I stop</b></div>
                 <input id="auto-upload" type="checkbox" />
               </label>
+              <!-- Live captions (transcriber.js): the panel's Turn off, and the way back on. -->
+              <label class="set">
+                <div class="txt"><b>Live captions while recording</b><span>Made on this computer and never saved.</span></div>
+                <input id="live-captions" type="checkbox" checked />
+              </label>
             </div>
             <p id="silence-message" class="hint hidden" role="status"></p>
             <p id="silence-load-failed" class="hint hidden"><span id="silence-load-text"></span>
@@ -422,6 +427,8 @@
             be played. Recording continues: let people know yourself.</p>
           <p id="capture-note" class="msg hidden" role="status"></p>
           <p id="stop-note" class="msg hidden" role="status"></p>
+          <!-- Live captions turned off during a recording: where to turn them back on. -->
+          <p id="live-off-note" class="msg hidden" role="status">Live captions are off. Turn them back on in Settings, under Recording.</p>
           <p id="status" class="msg hidden"></p>
           <a id="open-link" class="btn link hidden" href="#">Open in ForgeNotes</a>
         </div>
