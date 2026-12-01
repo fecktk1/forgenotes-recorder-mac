@@ -20,9 +20,16 @@
 //     disabled track) and still hear the call, or hear nothing without call audio;
 //   - silence (muted with no call audio, or a silent microphone) is never sent to the model and
 //     no words appear;
-//   - Turn off stops them while the recording goes on, and Settings turns them back on for the
-//     recording in hand;
-//   - words still being worked out when a recording stops never appear in the next one.
+//   - Turn off stops them while the recording goes on and says where to turn them back on;
+//     Settings turns them back on for the recording in hand; turned off, the next recording has
+//     no panel (nor the floating bar a Captions button), and turned on again, the one after
+//     has captions;
+//   - muted with no call audio the state line says there is nothing to caption;
+//   - words still being worked out when a recording stops never appear in the next one;
+//   - Pause transcribes what has buffered instead of dropping it;
+//   - what Whisper writes for sound that is not speech never reaches the panel: bracketed
+//     annotations ("[Music]", "(upbeat music)") are removed, and a chunk that is only a filler
+//     ("you you you", "Thank you.") is dropped, while the words around them are kept.
 const { app, BrowserWindow, protocol, net } = require('electron')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
@@ -86,12 +93,13 @@ export async function pipeline(task, model, options) {
     let peak = 0
     for (let i = 0; i < audio.length; i++) peak = Math.max(peak, Math.abs(audio[i]))
     stub.calls.push({ at: performance.now(), seconds: audio.length / 16000, peak, mic: goertzel(audio, 440), call: goertzel(audio, 1000) })
-    return { text: 'words ' + stub.calls.length }
+    // What it says: the next of window.__captionsStub.say when the test sets some, else "words N".
+    return { text: stub.say && stub.say.length ? stub.say.shift() : 'words ' + stub.calls.length }
   }
 }
 `
 
-const timeout = setTimeout(() => { console.error('Captions runtime test timed out'); finish(1) }, 240000)
+const timeout = setTimeout(() => { console.error('Captions runtime test timed out'); finish(1) }, 420000)
 function finish(code) {
   clearTimeout(timeout)
   for (const window of BrowserWindow.getAllWindows()) window.destroy()
@@ -99,6 +107,8 @@ function finish(code) {
 }
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
+// The shortcuts belong to the ForgeNotes installed on this computer: this test takes none.
+require('electron').globalShortcut.register = () => false
 require('../main.js')
 
 app.whenReady().then(async () => {
@@ -152,21 +162,24 @@ app.whenReady().then(async () => {
   // when window.__silentMic is set. The WebGPU the page sees is set per case (window.__gpu):
   // absent, present with no adapter, present with only a software adapter, or present.
   await run(`(() => {
-    const tone = async (hz) => {
-      const ctx = new AudioContext({ sampleRate: 48000 }); await ctx.resume()
-      const osc = ctx.createOscillator(); osc.frequency.value = hz
-      const level = ctx.createGain(); level.gain.value = 0.4
-      const out = ctx.createMediaStreamDestination()
-      osc.connect(level); level.connect(out); osc.start()
+    // One running audio context for every tone the test hands out, each recording getting a new
+    // track from it, rather than a new context per recording left running beside the page's own.
+    const tones = new AudioContext({ sampleRate: 48000 })
+    const sources = {}
+    const tone = async (hz, gain = 0.4) => {
+      if (tones.state !== 'running') await tones.resume()
+      const key = hz + '/' + gain
+      if (!sources[key]) {
+        const osc = tones.createOscillator(); osc.frequency.value = hz
+        const level = tones.createGain(); level.gain.value = gain
+        osc.connect(level); osc.start()
+        sources[key] = level
+      }
+      const out = tones.createMediaStreamDestination()
+      sources[key].connect(out)
       return out.stream
     }
-    const silent = async () => {
-      const ctx = new AudioContext({ sampleRate: 48000 }); await ctx.resume()
-      const out = ctx.createMediaStreamDestination()
-      const level = ctx.createGain(); level.gain.value = 0
-      const osc = ctx.createOscillator(); osc.connect(level); level.connect(out); osc.start()
-      return out.stream
-    }
+    const silent = () => tone(440, 0)
     const real = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices)
     navigator.mediaDevices.getUserMedia = async (c) => {
       if (c && c.audio && window.__silentMic) return silent()
@@ -287,7 +300,10 @@ app.whenReady().then(async () => {
       assert.equal((await stub()).calls.length, silentFrom, 'muted with no call audio, nothing is sent to the model')
       step('captions show text; muted with no call audio, nothing is sent to the model')
     }
-    assert.equal(await run(`document.getElementById('live-state').textContent`), 'listening')
+    assert.equal(await text('live-state'), withCall ? 'listening' : 'muted, nothing to caption', 'the state line says whether there is anything to caption')
+    await run(`document.getElementById('mute-btn').click(); true`)
+    await until('unmuted', () => run('!rec.mute.muted()'))
+    await until('listening again once unmuted', async () => (await text('live-state')) === 'listening', 3000)
   } else {
     step(`captions show text${withCall ? ', hearing the microphone and the call' : ' from the microphone'}`)
   }
@@ -295,6 +311,8 @@ app.whenReady().then(async () => {
   // ---- 4. Turn off: captions stop, the recording goes on; Settings turns them back on
   await run(`document.getElementById('live-toggle').click(); true`)
   assert.equal(await shown('live-panel'), false, 'Turn off hides the panel')
+  assert.equal(await shown('live-off-note'), true, 'and a line says where to turn them back on')
+  assert.equal(await text('live-off-note'), 'Live captions are off. Turn them back on in Settings, under Recording.')
   assert.equal(await run(`localStorage.getItem('fn_live_captions')`), 'off')
   assert.equal(await run(`document.getElementById('live-captions').checked`), false, 'Settings says they are off')
   const offAt = (await stub()).calls.length
@@ -306,9 +324,36 @@ app.whenReady().then(async () => {
   await run(`(() => { const box = document.getElementById('live-captions'); box.checked = true; box.dispatchEvent(new Event('change')); return true })()`)
   await until('listening again', async () => (await shown('live-panel')) && (await text('live-state')) === 'listening')
   assert.equal(await run(`localStorage.getItem('fn_live_captions')`), 'on')
+  assert.equal(await shown('live-off-note'), false, 'the line goes once they are on')
   await until('a caption after turning back on', async () => (await stub()).calls.length > offAt, 12000)
-  recordedWhole('captions on', await stopAndRead('Captions on'), { segments: hasMute ? 2 : 1, seconds: hasMute ? 20 : 15 }) // one more segment at the mute
-  step('Turn off stops the captions and not the recording; Settings turns them back on for the recording in hand')
+  recordedWhole('captions on', await stopAndRead('Captions on'), { segments: hasMute ? 3 : 1, seconds: 12 }) // a new segment at the mute and at the unmute
+  step('Turn off stops the captions and not the recording, and says where to turn them back on; Settings turns them back on for the recording in hand')
+
+  // ---- 4b. off between recordings: no panel, no Captions in the floating bar; on again from Settings
+  const settingsTo = (on) => run(`(() => { const box = document.getElementById('live-captions'); box.checked = ${on}; box.dispatchEvent(new Event('change')); return true })()`)
+  await settingsTo(false)
+  assert.equal(await run(`localStorage.getItem('fn_live_captions')`), 'off')
+  assert.equal(await shown('live-off-note'), false, 'no line when no recording is running')
+  const loadsBefore = (await stub()).calls.length
+  await start('Captions off')
+  await sleep(6500)
+  assert.equal(await shown('live-panel'), false, 'turned off, a new recording shows no panel')
+  assert.equal((await stub()).calls.length, loadsBefore, 'and nothing is transcribed')
+  const shell = global.__forgenotesShell
+  if (shell) {
+    await until('the shell to hear the recording', () => shell.state().recording === true)
+    assert.equal(Boolean(shell.state().captions && shell.state().captions.on), false, 'the floating bar is told there are no captions (no Captions button)')
+  }
+  await run(`document.getElementById('stop-btn').click(); true`)
+  await until('stopped', () => run(`!rec && !document.body.classList.contains('is-recording')`), 30000)
+  await settingsTo(true)
+  await start('Captions on again')
+  await until('listening', async () => (await shown('live-panel')) && (await text('live-state')) === 'listening')
+  await until('a caption', async () => (await stub()).calls.length > loadsBefore && /^words \d+$/.test(await text('live-text')), 12000)
+  if (shell) await until('the floating bar to be told there are captions', () => Boolean(shell.state().captions && shell.state().captions.on))
+  await run(`document.getElementById('stop-btn').click(); true`)
+  await until('stopped', () => run(`!rec && !document.body.classList.contains('is-recording')`), 30000)
+  step('turned off in Settings, the next recording has no panel and no Captions in the floating bar; turned on again, the one after has captions')
 
   // ---- 5. silence is not sent to the model: muted with no call audio, or a silent microphone
   await run(`window.__noCall = true; window.__silentMic = ${!hasMute}; true`)
@@ -319,7 +364,7 @@ app.whenReady().then(async () => {
   await start(hasMute ? 'Muted, no call' : 'Silent microphone')
   assert.equal(withCall, false, 'no call audio')
   if (hasMute) assert.equal(await run('rec.mute.muted()'), true)
-  await until('listening', async () => (await text('live-state')) === 'listening')
+  await until(hasMute ? 'the state line to say there is nothing to caption' : 'listening', async () => (await text('live-state')) === (hasMute ? 'muted, nothing to caption' : 'listening'))
   const silentFrom = (await stub()).calls.length
   await sleep(11500)
   assert.equal((await stub()).calls.length, silentFrom, 'nothing is transcribed from silence')
@@ -327,6 +372,7 @@ app.whenReady().then(async () => {
   if (hasMute) {
     await run(`document.getElementById('mute-btn').click(); true`)
     await until('unmuted', () => run('!rec.mute.muted()'))
+    assert.equal(await text('live-state'), 'listening')
     await until('the microphone captioned once unmuted', async () => (await stub()).calls.length > silentFrom, 12000)
   }
   await run(`document.getElementById('stop-btn').click(); true`)
@@ -355,6 +401,34 @@ app.whenReady().then(async () => {
   await run(`document.getElementById('stop-btn').click(); true`)
   await until('stopped', () => run(`!rec && !document.body.classList.contains('is-recording')`), 30000)
   step('words still being worked out at Stop never appear in the next recording')
+
+  // ---- 7. Pause transcribes what has buffered, rather than dropping it
+  await start('Paused early')
+  await until('listening', async () => (await text('live-state')) === 'listening')
+  const beforePause = (await stub()).calls.length
+  await sleep(2600) // under the 5-second stride: nothing transcribed yet
+  assert.equal((await stub()).calls.length, beforePause)
+  await run(`document.getElementById('pause-btn').click(); true`)
+  await until('the buffered audio transcribed at Pause', async () => (await stub()).calls.length > beforePause, 4000)
+  const flushed = (await stub()).calls[beforePause]
+  assert.ok(flushed.seconds > 1.5 && flushed.mic > 0.02, `Pause transcribed the ${flushed.seconds.toFixed(1)} s before it`)
+  await until('its words shown while paused', async () => (await text('live-state')) === 'paused' && /^words \d+$/.test(await text('live-text')))
+  await run(`document.getElementById('pause-btn').click(); true`)
+  await until('listening after Resume', async () => (await text('live-state')) === 'listening')
+  await run(`document.getElementById('stop-btn').click(); true`)
+  await until('stopped', () => run(`!rec && !document.body.classList.contains('is-recording')`), 30000)
+  step(`Pause transcribes the ${flushed.seconds.toFixed(1)} s buffered before it instead of dropping them`)
+
+  // ---- 8. what Whisper writes for sound that is not speech never reaches the panel
+  await run(`window.__captionsStub.say = ['[Music] (gentle music) (bell chimes)', 'you you you', 'you you you Hello there. (upbeat music)', '(guitar music) (upbeat music)', 'Thank you.', '[Music] The launch moves to Thursday. (music)', '.', 'okay okay okay', 'We will meet again next week. you you']; true`)
+  await start('Not speech')
+  await until('listening', async () => (await text('live-state')) === 'listening')
+  await until('every answer given', () => run('window.__captionsStub.say.length === 0'), 60000)
+  await sleep(500)
+  assert.equal(await text('live-text'), 'Hello there. The launch moves to Thursday. We will meet again next week.')
+  await run(`document.getElementById('stop-btn').click(); true`)
+  await until('stopped', () => run(`!rec && !document.body.classList.contains('is-recording')`), 30000)
+  step('annotations and fillers are left out, and the words around them kept')
 
   console.log(JSON.stringify({ electron: process.versions.electron, platform: process.platform, toneHeard, hasMute, callAudio: withCall, ok: true }))
   finish(0)

@@ -20,11 +20,17 @@
 //      word error rate against the script (lowercased, punctuation stripped) and how far the
 //      captions ran behind the audio. Passes at 15% or lower with "Thursday", "Maria" and
 //      "forty two thousand" (or 42,000) in the text.
-//   2. pause and resume in the middle: the captions go on after Resume, and nothing spoken
-//      while paused is captioned.
+//   2. pause and resume in the middle: the words just before Pause and after Resume are
+//      captioned, and nothing spoken while paused is.
 //   3. muted microphone with call audio (where the build has Mute): the call is captioned,
 //      nothing said into the muted microphone is, and after Unmute the microphone is captioned
 //      again.
+//   4. sound that is not speech, made in the page (there is no microphone to record it): 20 s
+//      of quiet room tone (filtered noise and mains hum, about -48 dBFS) and 24 s of
+//      instrumental music (chords, a melody, a kick and a hi-hat) must give no caption text;
+//      the microphone speech over that music, about 12 dB under it, must still be captioned
+//      (the key words, and its word error rate is printed). What the model said for each chunk,
+//      and what was kept, is printed too.
 // Then the real-time factor: seconds of inference for each 5-second chunk, measured with a
 // second copy of the same model on the same adapter.
 //
@@ -87,6 +93,8 @@ function distinctWords(script) {
   return words.filter((w) => w.word && w.word.length >= 5 && words.filter((x) => x.word === w.word).length === 1)
 }
 
+// The shortcuts belong to the ForgeNotes installed on this computer: this test takes none.
+require('electron').globalShortcut.register = () => false
 require('../main.js')
 
 app.whenReady().then(async () => {
@@ -120,7 +128,42 @@ app.whenReady().then(async () => {
     await ctx.resume()
     const decode = async (b64) => ctx.decodeAudioData(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)).buffer)
     const buffers = { 'speech-mic': await decode(${JSON.stringify(wavB64('speech-mic'))}), 'speech-call': await decode(${JSON.stringify(wavB64('speech-call'))}) }
-    const speech = { ctx, buffers, next: null, started: {}, captions: [], states: [] }
+    const speech = { ctx, buffers, next: null, started: {}, captions: [], states: [], chunks: [] }
+    // Room tone: noise low-passed to below 1.5 kHz, with 60 Hz mains hum, about -48 dBFS.
+    {
+      const rate = ctx.sampleRate; const n = rate * 20; const room = ctx.createBuffer(1, n, rate); const d = room.getChannelData(0)
+      let lp = 0; const a = Math.exp(-2 * Math.PI * 1500 / rate)
+      for (let i = 0; i < n; i++) { lp = a * lp + (1 - a) * (Math.random() * 2 - 1); d[i] = lp * 0.012 + Math.sin(2 * Math.PI * 60 * i / rate) * 0.002 }
+      buffers.room = room
+    }
+    // Music: four chords a bar (C, A minor, F, G), a melody over them, a kick on each beat and a
+    // hi-hat between, 120 beats a minute.
+    {
+      const rate = ctx.sampleRate; const n = rate * 24; const music = ctx.createBuffer(1, n, rate); const d = music.getChannelData(0)
+      const chords = [[130.8, 164.8, 196.0, 261.6], [110.0, 130.8, 164.8, 220.0], [87.3, 130.8, 174.6, 220.0], [98.0, 123.5, 146.8, 196.0]]
+      const melody = [523.3, 587.3, 659.3, 587.3, 523.3, 440.0, 392.0, 440.0, 523.3, 659.3, 784.0, 659.3, 587.3, 523.3, 493.9, 523.3]
+      for (let i = 0; i < n; i++) {
+        const t = i / rate; const beat = t * 2; const inBeat = (beat % 1) / 2
+        const chord = chords[Math.floor(t / 2) % 4]
+        let v = 0
+        for (const f of chord) for (let h = 1; h <= 5; h++) v += Math.sin(2 * Math.PI * f * h * t) / (h * h * 1.6)
+        v *= 0.05
+        const note = melody[Math.floor(beat) % melody.length]
+        v += Math.sin(2 * Math.PI * note * t + 0.4 * Math.sin(2 * Math.PI * 5 * t)) * 0.08 * Math.exp(-inBeat * 3)
+        v += Math.sin(2 * Math.PI * (60 + 90 * Math.exp(-inBeat * 30)) * inBeat) * 0.25 * Math.exp(-inBeat * 12)
+        const off = ((beat + 0.5) % 1) / 2
+        v += (Math.random() * 2 - 1) * 0.04 * Math.exp(-off * 60)
+        d[i] = v
+      }
+      buffers.music = music
+    }
+    // The microphone speech with that music under it (the music about 12 dB down).
+    {
+      const sp = buffers['speech-mic']; const rate = sp.sampleRate; const out = ctx.createBuffer(1, sp.length, rate)
+      const a = sp.getChannelData(0); const m = buffers.music.getChannelData(0); const d = out.getChannelData(0)
+      for (let i = 0; i < sp.length; i++) d[i] = a[i] + m[i % m.length] * 0.3
+      buffers['speech-music'] = out
+    }
     window.__speech = speech
     const silent = () => { const out = ctx.createMediaStreamDestination(); const g = ctx.createGain(); g.gain.value = 0; const o = ctx.createOscillator(); o.connect(g); g.connect(out); o.start(); return out.stream }
     const play = (name) => {
@@ -148,6 +191,7 @@ app.whenReady().then(async () => {
       const d = event.detail || {}
       if (d.type === 'text') speech.captions.push({ t: performance.now(), text: d.text })
       if (d.type === 'state') speech.states.push({ t: performance.now(), state: d.state, message: d.message || '' })
+      if (d.type === 'chunk') speech.chunks.push({ seconds: Math.round(d.seconds * 10) / 10, flush: d.flush, heard: d.heard, kept: d.kept, scores: d.scores })
     })
     return true
   })()`)
@@ -162,7 +206,7 @@ app.whenReady().then(async () => {
   // Starts a recording with these sounds and waits for the captions to listen. Returns when
   // the speech started (page clock).
   async function record(title, sounds) {
-    await run(`window.__speech.next = ${JSON.stringify(sounds)}; window.__speech.captions = []; window.__speech.states = []; window.__speech.started = {};
+    await run(`window.__speech.next = ${JSON.stringify(sounds)}; window.__speech.captions = []; window.__speech.states = []; window.__speech.chunks = []; window.__speech.started = {};
       document.getElementById('title').value = ${JSON.stringify(title)}; document.getElementById('start-btn').click(); true`)
     await until(`${title}: recording`, () => run(`Boolean(rec && rec.mic) && document.body.classList.contains('is-recording')`))
     await until(`${title}: captions listening`, () => run(`window.__speech.states.some((s) => s.state === 'listening' || s.state === 'failed' || s.state === 'unsupported')`), 10 * 60 * 1000)
@@ -224,12 +268,18 @@ app.whenReady().then(async () => {
   const words = distinctWords(mic)
   const during = words.filter((w) => w.at >= pauseAt + MARGIN && w.end <= resumeAt - MARGIN)
   const after = words.filter((w) => w.at >= resumeAt + MARGIN)
+  const justBefore = words.filter((w) => w.at >= pauseAt - 3 && w.end <= pauseAt - MARGIN / 2)
+  const justAfter = words.filter((w) => w.at >= resumeAt + MARGIN / 2 && w.end <= resumeAt + 4)
   const heardDuring = during.filter((w) => has(text2, w.word)).map((w) => w.word)
   const heardAfter = after.filter((w) => has(text2, w.word)).map((w) => w.word)
+  const heardJustBefore = justBefore.filter((w) => has(text2, w.word)).map((w) => w.word)
+  const heardJustAfter = justAfter.filter((w) => has(text2, w.word)).map((w) => w.word)
   console.log(`   Caption text:\n   ${text2}`)
+  verdict('the words just before Pause are captioned', heardJustBefore.length >= Math.ceil(justBefore.length / 2), `${heardJustBefore.length} of ${justBefore.length} (${justBefore.map((w) => w.word).join(', ')})`)
+  verdict('the words just after Resume are captioned', heardJustAfter.length >= Math.ceil(justAfter.length / 2), `${heardJustAfter.length} of ${justAfter.length} (${justAfter.map((w) => w.word).join(', ')})`)
   verdict('captions go on after Resume', updatesAfter > 0 && heardAfter.length >= Math.ceil(after.length / 2), `${updatesAfter} updates after Resume; ${heardAfter.length} of ${after.length} words said after it captioned (${heardAfter.join(', ')})`)
   verdict('nothing said while paused is captioned', heardDuring.length === 0, `${heardDuring.length} of ${during.length} words said while paused captioned${heardDuring.length ? ` (${heardDuring.join(', ')})` : ''}; checked: ${during.map((w) => w.word).join(', ')}`)
-  results.pause = { text: text2, heardDuring, heardAfter }
+  results.pause = { text: text2, heardDuring, heardAfter, heardJustBefore, heardJustAfter }
 
   // ---- 3. muted microphone, speech on the call (where the build has Mute)
   if (!hasMute) {
@@ -267,6 +317,34 @@ app.whenReady().then(async () => {
       results.mute = { text: text3, leaked, callHeard, micBack }
     }
   }
+
+  // ---- 4. sound that is not speech, and speech over music
+  const chunkLines = async () => (await run('window.__speech.chunks')).map((c) => `     ${c.seconds} s${c.flush ? ' (Pause)' : ''}: model ${JSON.stringify(c.heard)}${c.scores ? ` (no speech ${c.scores.noSpeech.toFixed(2)}, log-prob ${c.scores.avgLogprob.toFixed(2)})` : ''} -> kept ${JSON.stringify(c.kept)}`)
+  results.noise = {}
+  for (const [name, what, seconds] of [['room', 'quiet room tone', 20], ['music', 'instrumental music', 24]]) {
+    console.log(`\n4. ${what[0].toUpperCase()}${what.slice(1)}, ${seconds} s`)
+    await record(`Captions ${what} check`, { mic: name, call: null })
+    await untilAudio(name, seconds + 7)
+    const said = await panelText()
+    const lines = await chunkLines()
+    await stop(name)
+    console.log(`   Caption text: ${JSON.stringify(said)}`)
+    for (const line of lines) console.log(line)
+    verdict(`${what} gives no caption text`, said.trim() === '', said.trim() ? JSON.stringify(said) : '')
+    results.noise[name] = { text: said, chunks: lines }
+  }
+  console.log('\n4. The microphone speech over the music')
+  await record('Captions speech over music check', { mic: 'speech-music', call: null })
+  await untilAudio('speech-music', mic.seconds + 12)
+  const text4 = await panelText()
+  const lines4 = await chunkLines()
+  await stop('speech over music')
+  const wer4 = wordErrors(mic.text, text4)
+  const keys4 = { Thursday: has(text4, 'thursday'), Maria: has(text4, 'maria'), 'forty two thousand': /forty[\s-]two thousand|42,?000/i.test(text4) }
+  console.log(`   Caption text:\n   ${text4}`)
+  for (const line of lines4) console.log(line)
+  verdict('speech over music is captioned', Object.values(keys4).every(Boolean) && wer4.rate <= 0.3, `word error rate ${(wer4.rate * 100).toFixed(1)}% (${wer4.errors} errors in ${wer4.words} words); ${Object.entries(keys4).map(([k, v]) => `${k} ${v ? 'present' : 'MISSING'}`).join(', ')}`)
+  results.noise.speechMusic = { text: text4, wer: wer4.rate, keys: keys4, chunks: lines4 }
 
   // ---- real-time factor: a second copy of the same model on the same adapter
   const rtf = await run(`(async () => {
