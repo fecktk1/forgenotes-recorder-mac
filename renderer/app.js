@@ -1526,7 +1526,7 @@ async function beginRecording() {
   // Fire-and-forget: captions must never delay or endanger the recording. On the native
   // path they start once call audio has been attached, so that they hear both sides.
   if (systemPath === 'native') void attachNativeSystemAudio(rec, nativeState)
-  else if (window.fnLive) window.fnLive.start({ micStream, systemStream })
+  else if (window.fnLive) { liveClear(); window.fnLive.start({ micStream, systemStream }) }
 
   $('start-btn').classList.add('hidden')
   $('pause-btn').classList.remove('hidden')
@@ -1586,7 +1586,7 @@ async function attachNativeSystemAudio(current, nativeState) {
     current.startWarning = warning
     if (rec === current && !current.stopping) {
       checkCaptureHealth()
-      if (window.fnLive) window.fnLive.start({ micStream: current.micStream, systemStream: current.systemStream })
+      if (window.fnLive) { liveClear(); window.fnLive.start({ micStream: current.micStream, systemStream: current.systemStream }) }
     }
   }
 }
@@ -2551,6 +2551,8 @@ function wireEvents() {
 
   $('auto-upload').checked = localStorage.getItem('fn_auto_upload') === 'true'
   $('auto-upload').onchange = (e) => localStorage.setItem('fn_auto_upload', String(e.target.checked))
+  // Live captions: the same choice as the panel's Turn off, so it can be turned back on.
+  $('live-captions').onchange = (e) => setLiveCaptions(e.target.checked)
   // "Announce recording aloud" — on unless the user switched it off. Set before
   // setCaptureProfile() below so the consent line renders with the right wording.
   let announceOn = true
@@ -2646,15 +2648,33 @@ function liveFollow(on) {
 
 function liveSetState(text) { $('live-state').textContent = text }
 
+// Each start of the captions begins with an empty panel: never the last recording's words.
+function liveClear() {
+  $('live-text').textContent = ''
+  liveSetState('')
+}
+
+// Settings > Recording and the panel's Turn off say the same thing, so captions turned off can
+// be turned back on. Turned on during a recording, they start for it (unless it is paused:
+// then from the next recording).
+function setLiveCaptions(on) {
+  if (!window.fnLive) { $('live-captions').checked = true; return }
+  window.fnLive.setEnabled(on)
+  const current = rec
+  if (on && current && !current.stopping && !current.paused && !current.systemOpening) { liveClear(); window.fnLive.start({ micStream: current.micStream, systemStream: current.systemStream }) }
+}
+
 window.addEventListener('fn-live', (event) => {
   const d = event.detail || {}
   const panel = $('live-panel')
   if (d.type === 'ready') {
     $('live-toggle').textContent = window.fnLive.enabled() ? 'Turn off' : 'Turn on'
+    $('live-captions').checked = window.fnLive.enabled()
     return
   }
   if (d.type === 'enabled') {
     $('live-toggle').textContent = d.enabled ? 'Turn off' : 'Turn on'
+    $('live-captions').checked = d.enabled
     if (!d.enabled) panel.classList.add('hidden')
     return
   }
@@ -2707,7 +2727,7 @@ $('live-latest').addEventListener('click', () => {
 })
 
 $('live-toggle').addEventListener('click', () => {
-  window.fnLive.setEnabled(!window.fnLive.enabled())
+  setLiveCaptions(!window.fnLive.enabled())
 })
 
 // ── First-run hint ───────────────────────────────────────────────────────────
