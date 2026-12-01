@@ -2822,10 +2822,27 @@ boot()
 
 
 // ── Live captions panel ──────────────────────────────────────────────────────
-// The engine lives in transcriber.js (a module); this owns only pixels. Follow-the-tail
-// scrolling yields to the user's wheel and resumes from the Latest pill — reading what was
-// said two minutes ago is exactly what the panel is for.
+// The engine lives in transcriber.js (a module); this owns only pixels.
+//
+// The panel follows the newest words by itself: nobody should have to scroll down to keep up.
+// It stops following only when the person scrolls up (wheel, trackpad, keys or the scrollbar),
+// because reading what was said two minutes ago is what the panel is for, and it follows again
+// when they scroll back to the end or press Latest. A scroll the person did not make (new
+// text, the panel or the window changing size) never turns following off.
 let liveFollowing = true
+let liveUserScrollAt = 0
+const LIVE_USER_SCROLL_MS = 400
+const LIVE_END_SLACK_PX = 24
+
+function liveAtEnd(el) { return el.scrollTop + el.clientHeight >= el.scrollHeight - LIVE_END_SLACK_PX }
+function liveToEnd() {
+  const el = $('live-scroll')
+  el.scrollTop = el.scrollHeight
+}
+function liveFollow(on) {
+  liveFollowing = on
+  $('live-latest').classList.toggle('hidden', on)
+}
 
 function liveSetState(text) { $('live-state').textContent = text }
 
@@ -2850,7 +2867,7 @@ window.addEventListener('fn-live', (event) => {
     if (d.state === 'idle') { panel.classList.add('hidden'); return }
     panel.classList.remove('hidden')
     if (d.state === 'loading') liveSetState('loading model…')
-    else if (d.state === 'listening') liveSetState('listening')
+    else if (d.state === 'listening') { liveSetState('listening'); liveFollow(true) }
     else if (d.state === 'paused') liveSetState('paused')
     else if (d.state === 'unsupported') { liveSetState('unavailable on this machine'); $('live-text').textContent = 'Live captions need WebGPU, which this machine does not offer. Recording is unaffected.' }
     else if (d.state === 'failed') { liveSetState('stopped'); if (d.message) $('live-text').textContent = d.message }
@@ -2859,25 +2876,34 @@ window.addEventListener('fn-live', (event) => {
   if (d.type === 'text') {
     panel.classList.remove('hidden')
     $('live-text').textContent = d.text
-    if (liveFollowing) {
-      const scroller = $('live-scroll')
-      scroller.scrollTop = scroller.scrollHeight
-    }
+    if (liveFollowing) liveToEnd()
   }
 })
 
-$('live-scroll').addEventListener('scroll', () => {
-  const el = $('live-scroll')
-  const nearBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 24
-  liveFollowing = nearBottom
-  $('live-latest').classList.toggle('hidden', nearBottom)
-})
+{
+  const scroller = $('live-scroll')
+  // Chromium would otherwise keep an older line in place as text is added, which is a scroll
+  // the person did not make.
+  scroller.style.overflowAnchor = 'none'
+  const byPerson = () => { liveUserScrollAt = Date.now() }
+  for (const type of ['wheel', 'touchmove', 'pointerdown', 'keydown']) scroller.addEventListener(type, byPerson, { passive: true })
+  scroller.addEventListener('scroll', () => {
+    if (liveAtEnd(scroller)) { liveFollow(true); return }
+    if (Date.now() - liveUserScrollAt <= LIVE_USER_SCROLL_MS) liveFollow(false)
+    else if (liveFollowing) liveToEnd()
+  })
+  // The panel or the text changing size (a taller window, a sentence appearing above the
+  // panel) moves the end without any scroll event.
+  if (typeof ResizeObserver === 'function') {
+    const stay = new ResizeObserver(() => { if (liveFollowing) liveToEnd() })
+    stay.observe(scroller)
+    stay.observe($('live-text'))
+  }
+}
 
 $('live-latest').addEventListener('click', () => {
-  liveFollowing = true
-  const el = $('live-scroll')
-  el.scrollTop = el.scrollHeight
-  $('live-latest').classList.add('hidden')
+  liveFollow(true)
+  liveToEnd()
 })
 
 $('live-toggle').addEventListener('click', () => {
