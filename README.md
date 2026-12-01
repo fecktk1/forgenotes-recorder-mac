@@ -190,9 +190,18 @@ None of these opens a real capture, so none of them can make macOS show a permis
 Whether macOS actually hands over call audio has to be checked by a person, on a built app:
 
 ```sh
+# The built app reads config.json from inside itself. Without one it shows "Setup needed".
+export FORGENOTES_SUPABASE_ANON_KEY=sb_publishable_…   # or keep the key in config.json
+npm run prepare:config
 npm run pack:mac:dev
 open "release/mac-arm64/ForgeNotes Recorder Dev.app"    # mac-x64 on an Intel Mac
 ```
+
+`prepare:config` writes `config.json` with the project URL, the notes host and the public
+publishable key, taken from `FORGENOTES_SUPABASE_ANON_KEY` or from an existing `config.json`. It
+refuses anything that is not a publishable key (`sb_publishable_…`): a secret key or a legacy JWT
+stops it. `config.json` is ignored by Git and is packed into the app, so the build signs in to
+the same project as a release. Run it again after changing the key.
 
 `pack:mac:dev` builds an ad-hoc signed app with its own name and bundle identifier
 (`ForgeNotes Recorder Dev`), so its permissions, recordings and sign-in stay separate from an

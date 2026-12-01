@@ -191,6 +191,7 @@ async function signOut() {
   await window.desktop.secureClear()
   hide('recorder-view')
   show('login-view')
+  renderMute()
 }
 
 // ---------------------------------------------------------------- edge fn call
@@ -366,6 +367,7 @@ async function enterRecorder() {
   $('account-email').textContent = auth?.email || 'Recording locally'
   $('signout-btn').textContent = auth ? 'Sign out' : 'Sign in'
   void loadSilenceSetting()
+  renderMute()
   await populateMics()
   runPreflight()
 }
@@ -1359,7 +1361,10 @@ function renderMute() {
   if (btn.getAttribute('aria-pressed') !== String(muted)) btn.setAttribute('aria-pressed', String(muted))
   const label = muted ? 'Unmute microphone' : 'Mute microphone'
   if (btn.textContent !== label) btn.textContent = label
-  const text = !muted ? '' : current ? FnMicMute.mutedSentence(callAudioLive(current)) : FnMicMute.armedSentence(callAudioExpected())
+  // Before Start the sentence belongs beside the record controls, which are there only once
+  // someone has signed in or chosen to record without an account: never on the sign-in screen.
+  const signedIn = !$('recorder-view').classList.contains('hidden')
+  const text = !muted ? '' : current ? FnMicMute.mutedSentence(callAudioLive(current)) : signedIn ? FnMicMute.armedSentence(callAudioExpected()) : ''
   const state = $('mute-state')
   if (state.textContent !== text) state.textContent = text
   state.classList.toggle('hidden', !text)
@@ -1369,6 +1374,26 @@ function renderMute() {
   if (cap.textContent !== capText) cap.textContent = capText
   cap.classList.toggle('bad', live)
   cap.closest('.meter-row').classList.toggle('muted', live)
+  refreshCallAudioWords()
+}
+
+// Words about call audio, kept as they were said and shown so that, while the microphone is
+// muted and no call audio is being recorded (nothing is), none of them claims the microphone
+// is being recorded (mic-mute.js). Unmuted, they read as they were said.
+const CALL_AUDIO_WORDS = ['status', 'cap-system', 'capture-note']
+function mutedWithoutCall() {
+  return Boolean(rec) && Boolean(rec.mute) && rec.mute.muted() && !callAudioLive(rec)
+}
+function sayCallAudio(el, words) {
+  el.dataset.said = words
+  const shown = mutedWithoutCall() ? FnMicMute.withoutMicClaim(words) : words
+  if (el.textContent !== shown) el.textContent = shown
+}
+function refreshCallAudioWords() {
+  for (const id of CALL_AUDIO_WORDS) {
+    const el = $(id)
+    if (el && el.dataset.said !== undefined) sayCallAudio(el, el.dataset.said)
+  }
 }
 
 // ---------------------------------------------------------------- sleep and wake
@@ -1717,9 +1742,10 @@ function setCaptureNote(message) {
   if (!message) {
     el.classList.add('hidden')
     el.textContent = ''
+    delete el.dataset.said
     return
   }
-  el.textContent = message.text
+  sayCallAudio(el, message.text)
   el.className = `msg ${message.level === 'error' ? 'error' : 'warn'}`
 }
 
@@ -1829,15 +1855,15 @@ function renderCaptureHealth(current) {
   const sysEl = $('cap-system')
   let systemMessage = null
   if (current.systemPath === 'none') {
-    sysEl.textContent = 'Room microphone only'
+    sayCallAudio(sysEl, 'Room microphone only')
     sysEl.className = 'cap ok'
   } else if (current.systemOpening) {
-    sysEl.textContent = 'Call audio: starting…'
+    sayCallAudio(sysEl, 'Call audio: starting…')
     sysEl.className = 'cap'
   } else {
     const health = current.health.system
     const lost = health === 'absent' || health === 'ended' || health === 'no_frames'
-    sysEl.textContent = lost ? 'Call audio: NOT captured, mic only' : health === 'silent' ? 'Call audio: nothing heard yet' : 'Call audio: capturing'
+    sayCallAudio(sysEl, lost ? 'Call audio: NOT captured, mic only' : health === 'silent' ? 'Call audio: nothing heard yet' : 'Call audio: capturing')
     sysEl.className = lost || health === 'silent' ? 'cap bad' : 'cap ok'
     systemMessage = current.reacquiring.system
       ? { level: 'warn', text: 'Call audio stopped. ForgeNotes is reconnecting it; your microphone is still being recorded.' }
@@ -2666,9 +2692,10 @@ function setStatus(text, kind) {
   if (!text) {
     el.classList.add('hidden')
     el.textContent = ''
+    delete el.dataset.said
     return
   }
-  el.textContent = text
+  sayCallAudio(el, text)
   el.className = `msg ${kind || 'busy'}`
   el.classList.remove('hidden')
 }
