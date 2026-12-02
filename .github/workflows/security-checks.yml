@@ -8,9 +8,19 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+# A new push to a pull request cancels its older run; runs on main are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   verify:
-    runs-on: macos-15
+    # The maintainer's MacBook (self-hosted, label in the MAC_RUNNER variable) for work that
+    # comes from this repository itself: it starts in seconds, where GitHub's macOS machines
+    # often queue for 10 to 15 minutes. A pull request from a fork and Dependabot always run
+    # on GitHub's machines, so code from outside never runs on that Mac. This repository is
+    # public: Settings, Actions also requires approval for every outside contributor's run.
+    # To send everything back to GitHub's machines, delete the MAC_RUNNER variable.
+    runs-on: ${{ (github.actor != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.MAC_RUNNER) || 'macos-15' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
