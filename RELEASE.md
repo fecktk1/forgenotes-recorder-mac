@@ -2,6 +2,43 @@
 
 This repository ships macOS only. Windows ships separately from `fecktk1/forgenotes-recorder`.
 
+## Version 0.17.0 (not released)
+
+One release with Mute my microphone (below) and the live captions fixes (pull request 55, stacked on it).
+
+Live captions:
+
+- No words for what is not speech: bracketed labels such as "[Music]" or "(upbeat music)" are left out, a chunk that is only "you", "Thank you." or one word over and over is dropped, silence is not transcribed, and a chunk Whisper itself judges not to be speech (no-speech probability over 0.6, average log-probability under -1, read from its output) is dropped.
+- More of what was said: the first words of a recording are kept while the model loads, each chunk ends at a quiet moment so words are not cut in two, and Pause captions what was said up to it. On the speech check (Windows text to speech, RTX 5090) the word error rate went from 18.6% to 10.2%; all remaining errors are numbers written as numerals.
+- Turned off, captions can be turned back on: **Live captions while recording** in Settings > Recording, and Turn off during a recording says where it is. Turned off, a recording shows no panel and the floating bar no Captions button.
+- Muted with no call audio, the panel says "muted, nothing to caption"; muted with call audio, the captions hear only the call.
+- Unavailable (said in the panel, nothing downloaded) when WebGPU has no graphics adapter or only a software one.
+- A chunk still being transcribed at Stop no longer shows up in the next recording.
+- tar and the other packages only onnxruntime-node installs are left out of the app (0.16.0 carried tar 7.5.22 as dead code).
+
+Mute my microphone:
+
+- **Mute my microphone** for Online call recordings: the call audio keeps recording while nothing from your microphone is saved. In the window, the menu bar popover and the floating bar, one click either way, and ⌃⌥M (Control+Option+M) from any app during a call recording. Settings > Microphone chooses ⌃⌥M, ⌃⌥⌘M or Off; the app never switches by itself. Every surface says "Microphone muted. Call audio is still recording." ("Nothing is being recorded." when the call audio could not be captured).
+- **Start with my microphone muted** in Settings > Microphone (off by default), for every Online call recording, calendar ones included.
+- In person recordings have no mute (Pause is there for that).
+- The floating bar shows the meeting's title again during an Online call, and steps aside (hidden, not moved) while the popover is open over it. After Stop, a recording with no call audio says how long the microphone was muted, or that nothing was recorded. Before Start, the muted line promises call audio only when the device check has it.
+- The window opens at 860 x 680 and is never less than 680 high, so the record pane shows its controls, the muted sentence, call-audio guidance and three lines of captions at once; a window saved smaller is raised at launch. Settings captions take a second line instead of being cut. With live captions on, the floating bar widens so a title such as "Untitled meeting" still shows whole. While call audio is still starting or being checked, the muted line makes no claim about it.
+- Popover and bar polish: meeting titles have the row (Record is a normal button), recent recordings say their day, the line kept before Start is one line, the floating bar grows for a meeting title (up to 640 px, on its left), and captions under the bar start at a sentence or a whole word. Settings captions never leave a word alone on their last line.
+- Muting or unmuting never moves a button: the popover keeps room for the muted sentence during a call, and Mute and Pause keep one width whatever they say. The floating bar is a little wider, and its label is said whole or not at all. While muted with no call audio, no warning says the microphone is being recorded. The sign-in screen never mentions starting muted.
+- The microphone track is disabled, not closed: it records digital silence on the recording's clock, and both tracks start a new segment at each mute and unmute. Stop on silence listens to the call while muted and stands still when muted with no call audio.
+- The muted stretches are kept with the recording (they survive a crash) and sent as `mic_muted_spans` with finalize, `[]` when never muted. No other request changes.
+- New shared file `renderer/mic-mute.js` (tested by `scripts/test-mic-mute.cjs`, and in the real app by `scripts/test-mute-runtime.cjs`).
+
+Notes for the GitHub release (paste-ready):
+
+```
+ForgeNotes Recorder 0.17.0 for Mac
+
+- Mute your microphone during an online call: the call audio keeps recording and nothing from your microphone is saved. Use the Mute button in the window, the menu bar or the floating bar, or press ⌃⌥M from any app.
+- Optional: start every online call with your microphone muted. Turn it on in Settings > Microphone.
+- Live captions leave out music, silence and the words Whisper invents for them, keep the first words and the words before Pause, and can be turned back on in Settings > Recording.
+```
+
 ## Version 0.16.0
 
 Meeting reminders from your calendar. For people whose calendar is connected in ForgeNotes on the web (calendar sync is part of Pro); without it the app behaves as before.
