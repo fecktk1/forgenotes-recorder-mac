@@ -213,8 +213,10 @@
   }
 
   // Shown after Stop when the call-audio track of the finished recording never carried sound.
-  function noCallAudioSummary(path) {
-    const head = 'This recording has no call audio: only your microphone was recorded.'
+  // `mutedHead`: the first sentence for a recording whose microphone was muted for some or all
+  // of it (mic-mute.js noCallAudioHead), in place of saying that the microphone was recorded.
+  function noCallAudioSummary(path, mutedHead) {
+    const head = mutedHead || 'This recording has no call audio: only your microphone was recorded.'
     if (path === 'native') {
       return `${head} For the next call, check that the meeting app plays through your Mac’s current sound output (System Settings → Sound → Output), and that ForgeNotes Recorder is turned on under ${SETTINGS_PATH} → “System Audio Recording Only”.`
     }

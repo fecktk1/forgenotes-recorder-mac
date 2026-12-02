@@ -174,9 +174,13 @@ app.whenReady().then(async () => {
   assert.deepEqual(calendar.setSettings({ autoStart: true }), { remind: true, autoStart: true })
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(userData, 'calendar-reminders.json'), 'utf8')), { remind: true, autoStart: true })
   assert.deepEqual(await run(main, `window.desktop.calendarSettings()`), { remind: true, autoStart: true }, 'Settings reads what main keeps')
+  // "Start with my microphone muted" applies to a recording that starts by itself too.
+  await run(main, `(() => { const box = document.getElementById('start-muted'); box.checked = true; box.dispatchEvent(new Event('change')); return true })()`)
   await calendar.refresh()
   await until('the recording to start by itself', () => shell.state().recording === true, 30000)
   assert.equal(await run(main, `rec.meta.title`), 'Began a moment ago')
+  assert.equal(await run(main, `rec.mute.muted() && rec.micStream.getAudioTracks().every((t) => !t.enabled)`), true, 'it starts with the microphone muted')
+  assert.deepEqual(await run(main, `rec.meta.micMutedSpans`), [{ start_ms: 0, end_ms: null }])
   await until('the started notification', () => notices.length >= 2, 30000)
   assert.equal(notices[1].title, 'Recording started')
   assert.match(notices[1].body, /Began a moment ago began, so ForgeNotes started recording on this Mac\./)
@@ -185,17 +189,24 @@ app.whenReady().then(async () => {
   await sleep(500)
   assert.equal(shell.state().recording, false, 'not started again, and never for the declined meeting')
   assert.equal(notices.length, 2)
-  step('recording by itself starts a meeting that began, and says so; never a declined one')
+  await run(main, `(() => { const box = document.getElementById('start-muted'); box.checked = false; box.dispatchEvent(new Event('change')); return true })()`)
+  step('recording by itself starts a meeting that began, and says so (muted when the setting says so); never a declined one')
 
   // ---- Settings in the window (drawn as main keeps them; the switch above went round it)
   assert.equal(await run(main, `document.getElementById('calendar-remind').checked && !document.getElementById('calendar-auto-start').checked`), true, 'on and off by default')
   await run(main, `document.getElementById('calendar-auto-start').checked = true; true`)
   await run(main, `document.getElementById('calendar-auto-start').click(); true`)
   await until('the setting to be saved', () => calendar.getSettings().autoStart === false)
+  // The page disables both switches until main has answered the last save, and a click on a
+  // disabled switch does nothing: wait for it, or this races the reply (it did on macOS CI).
+  await until('the reminders switch to be usable', () => run(main, `!document.getElementById('calendar-remind').disabled`))
   await run(main, `document.getElementById('calendar-remind').click(); true`)
   await until('reminders off', () => calendar.getSettings().remind === false)
   assert.equal(await run(main, `document.getElementById('calendar-auto-start').disabled`), true, 'recording by itself needs the reminders')
   assert.deepEqual(calendar.upcoming(), [], 'reminders off: no list')
+  // The page disables both switches until main has answered the last save, and a click on a
+  // disabled switch does nothing: wait for it, or this races the reply (it did on macOS CI).
+  await until('the reminders switch to be usable', () => run(main, `!document.getElementById('calendar-remind').disabled`))
   await run(main, `document.getElementById('calendar-remind').click(); true`)
   await until('reminders on', () => calendar.getSettings().remind === true)
   step('Settings turns both on and off')

@@ -9,6 +9,7 @@
 // segment and a resume starts a new one. The true start and end are kept with the local
 // recording and sent as started_at / ended_at, however late the upload is.
 // Stop on silence (silence.js): off unless the person turned it on.
+// Mute my microphone (mic-mute.js): Online call recordings only; the call audio goes on.
 'use strict'
 
 const SA = window.FNSystemAudio
@@ -36,6 +37,8 @@ let preflightMeter = null // live mic meter used by the pre-record device check
 let announceVoices = { voices: [], defaultId: '' } // from renderer/announce/voices.json
 let announceVoicesLoaded = Promise.resolve() // settles once the voice list has been read
 let announceClip = null // the announcement or preview clip that is playing, if any
+let startMuted = false // the setting "Start with my microphone muted"
+let armedMute = false // the next recording starts muted (the setting, or Mute pressed before Start)
 
 // Call audio. The preference is the one setting ('auto' or 'blackhole'); "asked" records that
 // macOS has already answered the permission question for native capture, so the app knows
@@ -188,6 +191,7 @@ async function signOut() {
   await window.desktop.secureClear()
   hide('recorder-view')
   show('login-view')
+  renderMute()
 }
 
 // ---------------------------------------------------------------- edge fn call
@@ -363,6 +367,7 @@ async function enterRecorder() {
   $('account-email').textContent = auth?.email || 'Recording locally'
   $('signout-btn').textContent = auth ? 'Sign out' : 'Sign in'
   void loadSilenceSetting()
+  renderMute()
   await populateMics()
   runPreflight()
 }
@@ -492,6 +497,7 @@ function setCaptureProfile(profile, { syncSource = true, check = true } = {}) {
     else if ($('source').value === 'in_person') $('source').value = 'other'
   }
   localStorage.setItem('forgenotes_capture_profile', room ? 'room_single_mic' : 'remote_dual_track')
+  renderMute()
   if (check && !rec) runPreflight()
 }
 
@@ -707,7 +713,8 @@ function checkNativeAudio({ interactive = false } = {}) {
     }
     return applyNativeOutcome(outcome)
   }
-  nativeCheck = run().finally(() => { nativeCheck = null })
+  // The muted line before Start makes no claim about call audio until this has an answer.
+  nativeCheck = run().finally(() => { nativeCheck = null; renderMute() })
   return nativeCheck
 }
 
@@ -728,6 +735,7 @@ function setPreflightRow(id, state, label, detail) {
   row.querySelector('.pf-ic').textContent = { checking: '…', ok: '✓', warn: '!', fail: '✕', skip: '–' }[state] || '…'
   row.querySelector('.pf-label').textContent = label
   row.querySelector('.pf-detail').textContent = detail
+  renderMute()
 }
 
 function stopPreflightMeter() {
@@ -1255,6 +1263,7 @@ function startSegments(current) {
   current.system = startTrackSegment(current, 'system', current.systemStream)
   current.live = true
   current.segmentStartedAt = Date.now()
+  current.muteChangedWhilePaused = false
 }
 
 // End the current segment on every track, all at the same point of the recording.
@@ -1274,6 +1283,138 @@ function rotate() {
   if (!current || current.paused || current.stopping || !current.live) return
   void endSegments(current)
   startSegments(current)
+}
+
+// ---------------------------------------------------------------- mute my microphone
+// Online call recordings only (mic-mute.js). The microphone track is disabled, not closed:
+// the device stays open (so the orange microphone light in the menu bar stays on) and the
+// track goes on delivering audio on the recording's clock, every sample of it a digital
+// zero. So the microphone keeps its segments and uploads, nothing it hears is written, and
+// unmuting is instant. Both tracks start a new segment at the moment of muting and of
+// unmuting (the rotation every minute does the same), so a muted stretch is encoded from
+// scratch and holds nothing from before it. A microphone reopened during the recording
+// (adoptStream) is muted before its first segment starts.
+function setMicTracks(current, enabled) {
+  for (const track of current.micStream ? current.micStream.getAudioTracks() : []) track.enabled = enabled
+}
+
+// Call audio right now: 'live' (being recorded), 'starting' (asked for, or reconnecting, with
+// no answer yet: nothing is claimed either way) or 'none'.
+function callAudioState(current) {
+  if (!current || current.systemPath === 'none') return 'none'
+  if (current.systemOpening || (current.reacquiring && current.reacquiring.system)) return 'starting'
+  return callAudioLive(current) ? 'live' : 'none'
+}
+
+// Call audio is being recorded right now.
+function callAudioLive(current) {
+  if (!current || current.systemPath === 'none' || current.systemOpening || !streamLive(current.systemStream)) return false
+  return !['absent', 'ended', 'no_frames'].includes(current.health.system)
+}
+
+function newSegmentForMute(current) {
+  // Paused: the encoders hold still; the new segment starts when the recording resumes.
+  if (current.paused) { current.muteChangedWhilePaused = true; return }
+  rotate()
+}
+
+function setMicMuted(current, on) {
+  if (!current.canMute || current.stopping || on === current.mute.muted()) return
+  const at = offsetNow(current)
+  if (on) {
+    setMicTracks(current, false)
+    current.mute.mute(at)
+    newSegmentForMute(current)
+  } else {
+    current.mute.unmute(at)
+    newSegmentForMute(current)
+    setMicTracks(current, true)
+    // The level watch heard zeros while muted: it starts again, so the muted stretch is not
+    // taken for a silent microphone.
+    attachLevelTap(current, 'mic')
+    current.openedAt.mic = Date.now()
+  }
+  current.meta.micMutedSpans = current.mute.spans()
+  // Kept with the recording at once: a crash keeps what was muted.
+  Promise.resolve().then(() => window.desktop.muteSpans(current.localId, current.meta.micMutedSpans)).catch((e) => void diag(`${current.localId}: muted stretches not saved yet (${(e && e.message) || e})`))
+  void diag(`${current.localId}: microphone ${on ? 'muted' : 'unmuted'} at ${Math.round(at / 1000)} s of audio`)
+  syncSilenceHold(current)
+  renderMute()
+}
+
+// The Mute button, the bar, the popover and the shortcut. Before Start it chooses whether
+// the next recording starts muted.
+function toggleMute() {
+  const current = rec
+  if (!current) {
+    if (starting || !FnMicMute.canMute(captureProfile())) return
+    armedMute = !armedMute
+    renderMute()
+    return
+  }
+  setMicMuted(current, !current.mute.muted())
+}
+
+// Before Start: will the next recording have call audio to keep recording? The same answer
+// the device check gives: a call-audio row that fails or warns (permission denied, no source)
+// means it will not.
+// 'checking' while the check (or the question to macOS) has no answer yet: no claim then.
+function callAudioExpected() {
+  const path = systemAudioChoice().path
+  if (!(path === 'native' || (path === 'blackhole' && Boolean($('system-source') && $('system-source').value)))) return false
+  if (nativeCheck) return 'checking'
+  const row = document.getElementById('pf-system')
+  if (!row || row.classList.contains('checking')) return 'checking'
+  return !(row.classList.contains('fail') || row.classList.contains('warn'))
+}
+
+// Said in words wherever it is seen: the button, a sentence, and the microphone's meter.
+function renderMute() {
+  const current = rec
+  const available = current ? Boolean(current.canMute) : FnMicMute.canMute(captureProfile())
+  const muted = available && (current ? current.mute.muted() : armedMute)
+  const btn = $('mute-btn')
+  btn.classList.toggle('hidden', !available)
+  if (btn.getAttribute('aria-pressed') !== String(muted)) btn.setAttribute('aria-pressed', String(muted))
+  const label = muted ? 'Unmute microphone' : 'Mute microphone'
+  if (btn.textContent !== label) btn.textContent = label
+  // Before Start the sentence belongs beside the record controls, which are there only once
+  // someone has signed in or chosen to record without an account: never on the sign-in screen.
+  const signedIn = !$('recorder-view').classList.contains('hidden')
+  const expected = current ? null : callAudioExpected()
+  const text = !muted ? '' : current ? FnMicMute.mutedSentence(callAudioState(current)) : signedIn ? FnMicMute.armedSentence(expected) : ''
+  const state = $('mute-state')
+  if (state.textContent !== text) state.textContent = text
+  // The popover keeps one line for this before Start: the same in fewer words.
+  const short = text && !current ? FnMicMute.armedShort(expected) : ''
+  if (state.dataset.short !== short) state.dataset.short = short
+  state.classList.toggle('hidden', !text)
+  const cap = $('cap-mic')
+  const live = Boolean(current) && muted
+  const capText = live ? 'Microphone muted' : captureProfile() === 'room_single_mic' ? 'Room mic' : 'You'
+  if (cap.textContent !== capText) cap.textContent = capText
+  cap.classList.toggle('bad', live)
+  cap.closest('.meter-row').classList.toggle('muted', live)
+  refreshCallAudioWords()
+}
+
+// Words about call audio, kept as they were said and shown so that, while the microphone is
+// muted and no call audio is being recorded (nothing is), none of them claims the microphone
+// is being recorded (mic-mute.js). Unmuted, they read as they were said.
+const CALL_AUDIO_WORDS = ['status', 'cap-system', 'capture-note']
+function mutedWithoutCall() {
+  return Boolean(rec) && Boolean(rec.mute) && rec.mute.muted() && callAudioState(rec) !== 'live'
+}
+function sayCallAudio(el, words) {
+  el.dataset.said = words
+  const shown = mutedWithoutCall() ? FnMicMute.withoutMicClaim(words) : words
+  if (el.textContent !== shown) el.textContent = shown
+}
+function refreshCallAudioWords() {
+  for (const id of CALL_AUDIO_WORDS) {
+    const el = $(id)
+    if (el && el.dataset.said !== undefined) sayCallAudio(el, el.dataset.said)
+  }
 }
 
 // ---------------------------------------------------------------- sleep and wake
@@ -1304,7 +1445,7 @@ function onPower(event) {
 // After a sleep (or a gap): start new segments, if the inputs survived it.
 function resumeAfterSleep(current) {
   if (rec !== current || current.stopping || current.clock.asleep() || current.paused) return
-  if (current.silence) current.silence.resume()
+  if (current.silence && !current.silenceHeld) current.silence.resume()
   if (current.live) return
   if (!streamLive(current.micStream)) {
     void diag(`${current.localId}: microphone not available after waking; stopping`)
@@ -1334,12 +1475,16 @@ function heartbeat() {
   const found = current.clock.beat(Date.now(), current.meters ? current.meters.audioMs() : undefined)
   if (found.gapMs) {
     void diag(`${current.localId}: ${Math.round(found.gapMs / 1000)} s with no timers (Mac asleep?) left out of the recording's length`)
-    if (current.silence && !current.paused) current.silence.resume()
+    if (current.silence && !current.silenceHeld) current.silence.resume()
     // The segment that spans the gap ends here and a new one starts (not one that a resume
     // already started after the gap).
     if (current.segmentStartedAt < Date.now() - found.gapMs) rotate()
   }
   if (found.woke) resumeAfterSleep(current)
+  // Call audio can come late, be lost or come back: the muted sentence and the silence
+  // timer follow it.
+  syncSilenceHold(current)
+  renderMute()
   updateTimer()
 }
 
@@ -1487,6 +1632,7 @@ async function beginRecording() {
     meters: null,
     plan: FnSilence.silencePlan(0),
     silence: null,
+    silenceHeld: false, // the silence timer stands still (paused, or muted with no call audio)
     previousTitle: null,
     stopping: false,
     // capture watch (see startCaptureWatch)
@@ -1505,6 +1651,19 @@ async function beginRecording() {
     gaveUp: {},
     outputLabel: null,
     outputNote: null,
+    // Mute my microphone: Online call recordings only, starting from the setting (or the
+    // Mute button pressed before Start).
+    canMute: FnMicMute.canMute(profile),
+    mute: FnMicMute.createMuteSpans(),
+    muteChangedWhilePaused: false,
+  }
+  rec.meta.micMutedSpans = []
+  if (rec.canMute && armedMute) {
+    // Before the first segment starts: not one sample from the microphone is recorded.
+    setMicTracks(rec, false)
+    rec.mute.mute(0)
+    rec.meta.micMutedSpans = rec.mute.spans()
+    void diag(`${rec.localId}: recording starts with the microphone muted`)
   }
   startSegments(rec)
   void analytics?.capture('recording_started')
@@ -1526,7 +1685,7 @@ async function beginRecording() {
   // Fire-and-forget: captions must never delay or endanger the recording. On the native
   // path they start once call audio has been attached, so that they hear both sides.
   if (systemPath === 'native') void attachNativeSystemAudio(rec, nativeState)
-  else if (window.fnLive) window.fnLive.start({ micStream, systemStream })
+  else if (window.fnLive) { liveClear(); window.fnLive.start({ micStream, systemStream }) }
 
   $('start-btn').classList.add('hidden')
   $('pause-btn').classList.remove('hidden')
@@ -1540,6 +1699,8 @@ async function beginRecording() {
   setAnnouncePreviewDisabled(true)
   show('rec-indicator')
   rec.timer = setInterval(heartbeat, HEARTBEAT_MS)
+  syncSilenceHold(rec)
+  renderMute()
   updateTimer()
 }
 
@@ -1586,7 +1747,7 @@ async function attachNativeSystemAudio(current, nativeState) {
     current.startWarning = warning
     if (rec === current && !current.stopping) {
       checkCaptureHealth()
-      if (window.fnLive) window.fnLive.start({ micStream: current.micStream, systemStream: current.systemStream })
+      if (window.fnLive) { liveClear(); window.fnLive.start({ micStream: current.micStream, systemStream: current.systemStream }) }
     }
   }
 }
@@ -1602,9 +1763,10 @@ function setCaptureNote(message) {
   if (!message) {
     el.classList.add('hidden')
     el.textContent = ''
+    delete el.dataset.said
     return
   }
-  el.textContent = message.text
+  sayCallAudio(el, message.text)
   el.className = `msg ${message.level === 'error' ? 'error' : 'warn'}`
 }
 
@@ -1688,6 +1850,9 @@ function checkCaptureHealth() {
     if (kind === 'system' && current.systemOpening) continue // not judged before it has been opened
     const stream = current[`${kind}Stream`]
     const track = stream ? stream.getAudioTracks()[0] : null
+    // A muted microphone carries zeros on purpose: it is not judged silent, only whether it
+    // is still there (an ended track is still reopened, and muted again).
+    if (kind === 'mic' && current.mute && current.mute.muted() && track && track.readyState !== 'ended') continue
     const level = current.levels[kind] ? current.levels[kind].snapshot() : null
     const health = SA.trackHealth({
       kind,
@@ -1711,15 +1876,15 @@ function renderCaptureHealth(current) {
   const sysEl = $('cap-system')
   let systemMessage = null
   if (current.systemPath === 'none') {
-    sysEl.textContent = 'Room microphone only'
+    sayCallAudio(sysEl, 'Room microphone only')
     sysEl.className = 'cap ok'
   } else if (current.systemOpening) {
-    sysEl.textContent = 'Call audio: starting…'
+    sayCallAudio(sysEl, 'Call audio: starting…')
     sysEl.className = 'cap'
   } else {
     const health = current.health.system
     const lost = health === 'absent' || health === 'ended' || health === 'no_frames'
-    sysEl.textContent = lost ? 'Call audio: NOT captured, mic only' : health === 'silent' ? 'Call audio: nothing heard yet' : 'Call audio: capturing'
+    sayCallAudio(sysEl, lost ? 'Call audio: NOT captured, mic only' : health === 'silent' ? 'Call audio: nothing heard yet' : 'Call audio: capturing')
     sysEl.className = lost || health === 'silent' ? 'cap bad' : 'cap ok'
     systemMessage = current.reacquiring.system
       ? { level: 'warn', text: 'Call audio stopped. ForgeNotes is reconnecting it; your microphone is still being recorded.' }
@@ -1739,6 +1904,9 @@ function adoptStream(current, kind, stream) {
   const old = current[`${kind}Stream`]
   if (old) old.getTracks().forEach((t) => t.stop())
   current[`${kind}Stream`] = stream
+  // A microphone reopened while muted (a headset plugged in or out) stays muted: disabled
+  // before its first segment starts.
+  if (kind === 'mic' && current.mute && current.mute.muted()) setMicTracks(current, false)
   current.streams.push(stream) // closed with the others at Stop
   current.openedAt[kind] = Date.now()
   if (kind === 'system') current.hadSystemStream = true
@@ -1844,7 +2012,8 @@ function startSilenceWatch(current) {
     plan: current.plan,
     clock: () => offsetNow(current),
     wall: () => Date.now(),
-    read: () => (current.meters ? current.meters.read() : null),
+    // While muted the microphone carries zeros: the call alone says whether anyone talks.
+    read: () => FnMicMute.silenceLevels(current.meters ? current.meters.read() : null, { muted: current.mute.muted() }),
     chime: () => { if (current.meters) current.meters.chime() },
     ask: (s) => showSilenceQuestion(current, s),
     update: (s) => { if (rec === current) $('silence-question-text').textContent = FnSilence.questionSentence(s.silentMs, s.secondsLeft) },
@@ -1855,6 +2024,17 @@ function startSilenceWatch(current) {
     },
   })
   current.silence.start()
+}
+
+// The silence timer stands still while paused, and while muted with no call audio being
+// recorded (a deliberate mute is not silence, and nothing is being recorded to judge).
+function syncSilenceHold(current) {
+  if (!current || !current.silence) return
+  const hold = FnMicMute.silenceHold({ paused: current.paused, muted: current.mute.muted(), callAudio: callAudioLive(current) })
+  if (hold === current.silenceHeld) return
+  current.silenceHeld = hold
+  if (hold) current.silence.pause()
+  else current.silence.resume()
 }
 
 // Noticed by someone who is not looking at the app: the chime (silence.js), the window
@@ -1895,15 +2075,21 @@ function togglePause() {
     segments.forEach((s) => { if (s.recorder.state === 'recording') s.recorder.pause() })
     current.paused = true
     current.clock.pause(now)
-    if (current.silence) current.silence.pause()
+    syncSilenceHold(current)
     if (window.fnLive) window.fnLive.setPaused(true)
     $('pause-btn').textContent = 'Resume'
     $('rec-indicator').classList.add('hidden')
   } else {
     current.clock.resume(now)
     current.paused = false
-    if (current.live) segments.forEach((s) => { if (s.recorder.state === 'paused') s.recorder.resume() })
-    if (current.silence) current.silence.resume()
+    if (current.live && current.muteChangedWhilePaused) {
+      // Muted or unmuted while paused: carry on in a new segment, as at any mute.
+      current.muteChangedWhilePaused = false
+      rotate()
+    } else if (current.live) {
+      segments.forEach((s) => { if (s.recorder.state === 'paused') s.recorder.resume() })
+    }
+    syncSilenceHold(current)
     if (window.fnLive) window.fnLive.setPaused(false)
     $('pause-btn').textContent = 'Pause'
     show('rec-indicator')
@@ -1935,6 +2121,9 @@ async function stopRecording(reason = 'manual') {
   const current = rec
   current.stopping = true
   const endedAt = new Date().toISOString()
+  // A muted stretch still running ends with the recording.
+  current.mute.close(offsetNow(current))
+  current.meta.micMutedSpans = current.mute.spans()
   if (current.silence) current.silence.dispose()
   hideSilenceQuestion(current)
   if (window.fnLive) window.fnLive.stop()
@@ -1947,6 +2136,9 @@ async function stopRecording(reason = 'manual') {
   const noCallAudio = current.systemPath !== 'none' && !current.heard.system &&
     (!current.hadSystemStream || systemLost || (current.levelWatched && offsetNow(current) >= SA.FINAL_SILENCE_MIN_MS))
   const systemPathUsed = current.systemPath
+  // How much of it the microphone was muted for, from the stretches kept with the recording.
+  const lengthMs = offsetNow(current)
+  const mutedMs = FnMicMute.mutedMsOf(current.meta.micMutedSpans, lengthMs)
   stopCaptureWatch(current)
   if (current.meters) current.meters.stop()
   hide('meters')
@@ -1966,7 +2158,10 @@ async function stopRecording(reason = 'manual') {
   const segments = current.segments
   const localId = current.localId
   rec = null
+  // The next recording starts from the setting again.
+  armedMute = startMuted
   resetControls()
+  renderMute()
 
   if (!segments.length) {
     setStatus('Nothing was recorded.', 'error')
@@ -1980,7 +2175,7 @@ async function stopRecording(reason = 'manual') {
 
   try {
     await current.writes
-    await window.desktop.finishRecording(localId, { endedAt, stopReason: reason })
+    await window.desktop.finishRecording(localId, { endedAt, stopReason: reason, micMutedSpans: current.meta.micMutedSpans })
     void analytics?.capture('recording_stopped')
     await refreshPending()
   } catch (e) {
@@ -1991,7 +2186,7 @@ async function stopRecording(reason = 'manual') {
   setStatus('Saved on this device. Play or upload it from Recordings.', 'ok')
   // Said once more at the end, where it stays on screen: a recording with no call audio.
   if (noCallAudio) {
-    setCaptureNote({ level: 'warn', text: SA.noCallAudioSummary(systemPathUsed) })
+    setCaptureNote({ level: 'warn', text: SA.noCallAudioSummary(systemPathUsed, FnMicMute.noCallAudioHead({ mutedMs, lengthMs })) })
     await diag(`capture: recording ${localId} ended with no call audio (${systemPathUsed})`)
   } else {
     setCaptureNote(null)
@@ -2190,8 +2385,15 @@ async function uploadSegments(localId, meta, seqd) {
 
     // duration_seconds is captured audio (the recording clock leaves out pauses and sleep);
     // ended_at is when recording stopped, not when this upload finished.
+    // mic_muted_spans: the stretches in which the microphone was muted, on the recording's
+    // clock ([] when never muted).
     await callFn('forgenotes-finalize-session', {
-      body: { session_id: sessionId, duration_seconds: meta.durationSec || 0, ...FnCaptureClock.finalizeTimes(meta, localId, seqd) },
+      body: {
+        session_id: sessionId,
+        duration_seconds: meta.durationSec || 0,
+        ...FnCaptureClock.finalizeTimes(meta, localId, seqd),
+        mic_muted_spans: FnMicMute.finalizeMutedSpans(meta, seqd),
+      },
     })
 
     await window.desktop.markUploaded(localId, sessionId)
@@ -2514,9 +2716,10 @@ function setStatus(text, kind) {
   if (!text) {
     el.classList.add('hidden')
     el.textContent = ''
+    delete el.dataset.said
     return
   }
-  el.textContent = text
+  sayCallAudio(el, text)
   el.className = `msg ${kind || 'busy'}`
   el.classList.remove('hidden')
 }
@@ -2549,8 +2752,13 @@ function wireEvents() {
     if (e.key === 'Enter') $('login-btn').click()
   }
 
+  startMuted = FnMicMute.readStartMuted(prefs())
+  armedMute = startMuted
+  $('start-muted').checked = startMuted
   $('auto-upload').checked = localStorage.getItem('fn_auto_upload') === 'true'
   $('auto-upload').onchange = (e) => localStorage.setItem('fn_auto_upload', String(e.target.checked))
+  // Live captions: the same choice as the panel's Turn off, so it can be turned back on.
+  $('live-captions').onchange = (e) => setLiveCaptions(e.target.checked)
   // "Announce recording aloud" — on unless the user switched it off. Set before
   // setCaptureProfile() below so the consent line renders with the right wording.
   let announceOn = true
@@ -2591,6 +2799,16 @@ function wireEvents() {
   // The Mac going to sleep and waking up (main.js forwards powerMonitor).
   window.desktop.onPower(onPower)
   $('preflight-btn').onclick = runPreflight
+  // Mute my microphone: the button (pressed by the bar, the popover and the shortcut too) and
+  // the setting every recording starts from.
+  $('mute-btn').onclick = toggleMute
+  $('start-muted').onchange = (e) => {
+    startMuted = e.target.checked
+    FnMicMute.saveStartMuted(startMuted, prefs())
+    if (!rec) armedMute = startMuted
+    renderMute()
+  }
+  if ($('system-source')) $('system-source').addEventListener('change', renderMute)
   $('mic').onchange = () => { if (!rec) runPreflight() }
   if ($('system-source')) $('system-source').onchange = () => { if (!rec) runPreflight() }
   // Call audio: the one setting, the permission step, and the way to the macOS pane.
@@ -2622,22 +2840,74 @@ boot()
 
 
 // ── Live captions panel ──────────────────────────────────────────────────────
-// The engine lives in transcriber.js (a module); this owns only pixels. Follow-the-tail
-// scrolling yields to the user's wheel and resumes from the Latest pill — reading what was
-// said two minutes ago is exactly what the panel is for.
+// The engine lives in transcriber.js (a module); this owns only pixels.
+//
+// The panel follows the newest words by itself: nobody should have to scroll down to keep up.
+// It stops following only when the person scrolls up (wheel, trackpad, keys or the scrollbar),
+// because reading what was said two minutes ago is what the panel is for, and it follows again
+// when they scroll back to the end or press Latest. A scroll the person did not make (new
+// text, the panel or the window changing size) never turns following off.
 let liveFollowing = true
+let liveUserScrollAt = 0
+const LIVE_USER_SCROLL_MS = 400
+const LIVE_END_SLACK_PX = 24
+
+function liveAtEnd(el) { return el.scrollTop + el.clientHeight >= el.scrollHeight - LIVE_END_SLACK_PX }
+function liveToEnd() {
+  const el = $('live-scroll')
+  el.scrollTop = el.scrollHeight
+}
+function liveFollow(on) {
+  liveFollowing = on
+  $('live-latest').classList.toggle('hidden', on)
+}
 
 function liveSetState(text) { $('live-state').textContent = text }
+
+// Each start of the captions begins with an empty panel: never the last recording's words.
+function liveClear() {
+  $('live-text').textContent = ''
+  liveSetState('')
+  $('live-off-note').classList.add('hidden')
+}
+
+// What the engine last said it is doing ('listening', 'paused', ...).
+let liveState = 'idle'
+
+// Muted with no call audio, there is nothing to caption, and the state line says so.
+function liveMutedWords() {
+  const current = rec
+  if (!current || !current.mute || typeof current.mute.muted !== 'function' || !current.mute.muted()) return ''
+  const call = current.systemStream && current.systemStream.getAudioTracks().some((t) => t.readyState === 'live')
+  return call ? '' : 'muted, nothing to caption'
+}
+function liveShowListening() {
+  if (liveState === 'listening') liveSetState(liveMutedWords() || 'listening')
+}
+
+// Settings > Recording and the panel's Turn off say the same thing, so captions turned off can
+// be turned back on. Turned on during a recording, they start for it (unless it is paused:
+// then from the next recording).
+function setLiveCaptions(on) {
+  if (!window.fnLive) { $('live-captions').checked = true; return }
+  window.fnLive.setEnabled(on)
+  const current = rec
+  // Turned off during a recording: the panel goes, and a line says where to turn them back on.
+  $('live-off-note').classList.toggle('hidden', on || !current || current.stopping)
+  if (on && current && !current.stopping && !current.paused && !current.systemOpening) { liveClear(); window.fnLive.start({ micStream: current.micStream, systemStream: current.systemStream }) }
+}
 
 window.addEventListener('fn-live', (event) => {
   const d = event.detail || {}
   const panel = $('live-panel')
   if (d.type === 'ready') {
     $('live-toggle').textContent = window.fnLive.enabled() ? 'Turn off' : 'Turn on'
+    $('live-captions').checked = window.fnLive.enabled()
     return
   }
   if (d.type === 'enabled') {
     $('live-toggle').textContent = d.enabled ? 'Turn off' : 'Turn on'
+    $('live-captions').checked = d.enabled
     if (!d.enabled) panel.classList.add('hidden')
     return
   }
@@ -2647,10 +2917,11 @@ window.addEventListener('fn-live', (event) => {
     return
   }
   if (d.type === 'state') {
-    if (d.state === 'idle') { panel.classList.add('hidden'); return }
+    liveState = d.state
+    if (d.state === 'idle') { panel.classList.add('hidden'); $('live-off-note').classList.add('hidden'); return }
     panel.classList.remove('hidden')
     if (d.state === 'loading') liveSetState('loading model…')
-    else if (d.state === 'listening') liveSetState('listening')
+    else if (d.state === 'listening') { liveShowListening(); liveFollow(true) }
     else if (d.state === 'paused') liveSetState('paused')
     else if (d.state === 'unsupported') { liveSetState('unavailable on this machine'); $('live-text').textContent = 'Live captions need WebGPU, which this machine does not offer. Recording is unaffected.' }
     else if (d.state === 'failed') { liveSetState('stopped'); if (d.message) $('live-text').textContent = d.message }
@@ -2659,29 +2930,45 @@ window.addEventListener('fn-live', (event) => {
   if (d.type === 'text') {
     panel.classList.remove('hidden')
     $('live-text').textContent = d.text
-    if (liveFollowing) {
-      const scroller = $('live-scroll')
-      scroller.scrollTop = scroller.scrollHeight
-    }
+    if (liveFollowing) liveToEnd()
   }
 })
 
-$('live-scroll').addEventListener('scroll', () => {
-  const el = $('live-scroll')
-  const nearBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 24
-  liveFollowing = nearBottom
-  $('live-latest').classList.toggle('hidden', nearBottom)
-})
+{
+  const scroller = $('live-scroll')
+  // Chromium would otherwise keep an older line in place as text is added, which is a scroll
+  // the person did not make.
+  scroller.style.overflowAnchor = 'none'
+  const byPerson = () => { liveUserScrollAt = Date.now() }
+  for (const type of ['wheel', 'touchmove', 'pointerdown', 'keydown']) scroller.addEventListener(type, byPerson, { passive: true })
+  scroller.addEventListener('scroll', () => {
+    if (liveAtEnd(scroller)) { liveFollow(true); return }
+    if (Date.now() - liveUserScrollAt <= LIVE_USER_SCROLL_MS) liveFollow(false)
+    else if (liveFollowing) liveToEnd()
+  })
+  // The panel or the text changing size (a taller window, a sentence appearing above the
+  // panel) moves the end without any scroll event.
+  if (typeof ResizeObserver === 'function') {
+    const stay = new ResizeObserver(() => { if (liveFollowing) liveToEnd() })
+    stay.observe(scroller)
+    stay.observe($('live-text'))
+  }
+}
+
+// Mute and call audio change what there is to caption (mic-mute.js, where the app has it).
+{
+  const sync = () => liveShowListening()
+  if ($('mute-btn')) new MutationObserver(sync).observe($('mute-btn'), { attributes: true, attributeFilter: ['aria-pressed'] })
+  if ($('cap-system')) new MutationObserver(sync).observe($('cap-system'), { childList: true, characterData: true, subtree: true })
+}
 
 $('live-latest').addEventListener('click', () => {
-  liveFollowing = true
-  const el = $('live-scroll')
-  el.scrollTop = el.scrollHeight
-  $('live-latest').classList.add('hidden')
+  liveFollow(true)
+  liveToEnd()
 })
 
 $('live-toggle').addEventListener('click', () => {
-  window.fnLive.setEnabled(!window.fnLive.enabled())
+  setLiveCaptions(!window.fnLive.enabled())
 })
 
 // ── First-run hint ───────────────────────────────────────────────────────────
