@@ -367,6 +367,7 @@ async function enterRecorder() {
   $('account-email').textContent = auth?.email || 'Recording locally'
   $('signout-btn').textContent = auth ? 'Sign out' : 'Sign in'
   void loadSilenceSetting()
+  void loadScreenVideoPlan()
   renderMute()
   await populateMics()
   runPreflight()
@@ -1203,6 +1204,141 @@ function bankSegment(current, track, blob, startOffsetMs, durationMs) {
   return writing
 }
 
+// ---------------------------------------------------------------- screen video
+// Record video (screen-video.js): an Online call recording can carry a video of the one window
+// or screen the person picks at Start. Off unless turned on; offered on a paid plan (or when the
+// plan cannot be read: the server then has the last word, and the audio is never at stake).
+// The video is asked for on its own (getDisplayMedia, video only), after the microphone and
+// apart from the call audio, so neither audio path changes. Listing other apps' windows needs
+// macOS Screen Recording permission; until it is granted the picker says where to grant it,
+// and "Record without video" always works.
+let screenVideoPlan = 'unknown' // true | false | 'unknown'
+
+async function loadScreenVideoPlan() {
+  if (!auth || !CFG || !CFG.supabaseUrl) { screenVideoPlan = false; renderScreenVideo(); return }
+  try {
+    screenVideoPlan = FnScreenVideo.planAllows(await callRpc('forgenotes_plan_features', {}))
+  } catch (e) {
+    screenVideoPlan = 'unknown'
+    void diag(`plan could not be read for Record video: ${e.message}`)
+  }
+  renderScreenVideo()
+}
+
+function screenVideoWanted() {
+  return captureProfile() === 'remote_dual_track' && screenVideoPlan !== false && $('screen-video').checked
+}
+
+function renderScreenVideo() {
+  const offered = Boolean(auth) && screenVideoPlan !== false
+  $('screen-video-row').classList.toggle('hidden', !offered)
+  $('screen-video').checked = offered && FnScreenVideo.readPreference(prefs())
+  $('screen-video').disabled = Boolean(rec)
+}
+
+// The picker: resolves { id, name } for the pick, 'audio' for "Record without video", or null
+// for Cancel (the recording does not start).
+function pickScreenSource() {
+  return new Promise((resolve) => {
+    const dialog = $('screen-picker')
+    const list = $('screen-picker-list')
+    const access = $('screen-picker-access')
+    list.replaceChildren()
+    access.classList.add('hidden')
+    $('screen-picker-settings').classList.add('hidden')
+    const done = (value) => {
+      dialog.classList.add('hidden')
+      document.removeEventListener('keydown', onKey, true)
+      list.replaceChildren()
+      resolve(value)
+    }
+    const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); done(null) } }
+    const note = (text) => {
+      const p = document.createElement('p'); p.className = 'hint'
+      p.textContent = text
+      list.appendChild(p)
+    }
+    document.addEventListener('keydown', onKey, true)
+    $('screen-picker-cancel').onclick = () => done(null)
+    $('screen-picker-audio').onclick = () => done('audio')
+    $('screen-picker-settings').onclick = () => { void window.desktop.openScreenSettings() }
+    dialog.classList.remove('hidden')
+    $('screen-picker-audio').focus()
+    window.desktop.screenSources().then(({ access: state, sources }) => {
+      if (state !== 'granted') {
+        access.textContent = 'To record a window, allow ForgeNotes Recorder in System Settings > Privacy & Security > Screen & System Audio Recording, then quit and reopen the app.'
+        access.classList.remove('hidden')
+        $('screen-picker-settings').classList.remove('hidden')
+        void diag(`Record video: Screen Recording permission is ${state}`)
+        return
+      }
+      const items = FnScreenVideo.pickerSources(sources)
+      if (!items.length) { note('No window or screen can be recorded right now.'); return }
+      for (const source of items) {
+        const tile = document.createElement('button')
+        tile.type = 'button'; tile.className = 'screen-tile'; tile.setAttribute('role', 'option')
+        const img = document.createElement('img'); img.src = source.thumbnail; img.alt = ''
+        const name = document.createElement('span'); name.textContent = source.name; name.title = source.name
+        tile.append(img, name)
+        tile.onclick = () => done({ id: source.id, name: source.name })
+        list.appendChild(tile)
+      }
+      list.querySelector('button')?.focus()
+    }).catch((e) => {
+      note(`The windows could not be listed (${e.message}). You can record without video.`)
+    })
+  })
+}
+
+// Opens the picked window or screen, video only. Resolves to { stream } or { warning }.
+async function openScreenVideo(source) {
+  try {
+    await window.desktop.chooseScreenSource(source.id)
+    const disp = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false })
+    // Only the person's pick is ever recorded.
+    const grant = await window.desktop.screenGrant().catch(() => null)
+    const tracks = disp.getVideoTracks()
+    if (!(grant && grant.honoured) || !tracks.length) {
+      disp.getTracks().forEach((t) => t.stop())
+      return { warning: `The window you picked (${source.name}) is no longer there. Recording without video.` }
+    }
+    disp.getAudioTracks().forEach((t) => t.stop())
+    for (const t of tracks) {
+      try { await t.applyConstraints(FnScreenVideo.trackConstraints()) } catch (e) { void diag(`video constraints not applied: ${e.message}`) }
+    }
+    return { stream: new MediaStream(tracks) }
+  } catch (e) {
+    const grant = await window.desktop.screenGrant().catch(() => null)
+    if (grant && grant.chosen && !grant.honoured) {
+      return { warning: `The window you picked (${source.name}) is no longer there. Recording without video.` }
+    }
+    console.error('[forgenotes] screen video capture failed:', e)
+    return { warning: `The window or screen could not be captured (${e.name}: ${e.message}). Recording without video.` }
+  }
+}
+
+// The video stopped (the window closed, the screen went away): the recording carries on with
+// its audio, and says so.
+function onVideoEnded(current) {
+  if (rec !== current || current.stopping || !current.videoStream) return
+  current.videoStream = null
+  const seg = current.video
+  current.video = null
+  if (seg) void endTrackSegment(seg, offsetNow(current))
+  sayVideo('Video stopped: the window or screen is no longer there. Audio carries on.')
+  void diag(`${current.localId}: the recorded window or screen went away; video stopped`)
+}
+
+function sayVideo(text) {
+  const el = $('cap-video')
+  el.textContent = text || ''
+  el.classList.toggle('hidden', !text)
+}
+
+function videoLive(current) {
+  return Boolean(current && current.videoStream) && current.videoStream.getVideoTracks().some((t) => t.readyState === 'live')
+}
+
 // Where the recording is now, on its own clock.
 function offsetNow(current) {
   return current.clock.elapsed(Date.now())
@@ -1211,12 +1347,16 @@ function offsetNow(current) {
 // A stream whose track has ended (device unplugged, capture refused) cannot be recorded:
 // that track simply has no segment until the stream is reopened (see reacquireTrack).
 function startTrackSegment(current, track, stream) {
-  if (!streamLive(stream)) return null
+  const video = track === FnScreenVideo.TRACK
+  if (video ? !videoLive(current) : !streamLive(stream)) return null
   const chunks = []
   const startOffsetMs = offsetNow(current)
+  const type = video ? (current.videoMime || 'video/webm') : (current.mime || 'audio/webm')
   let recorder
   try {
-    recorder = new MediaRecorder(stream, current.mime ? { mimeType: current.mime } : undefined)
+    recorder = video
+      ? new MediaRecorder(stream, FnScreenVideo.recorderOptions(current.videoMime))
+      : new MediaRecorder(stream, current.mime ? { mimeType: current.mime } : undefined)
   } catch (e) {
     void diag(`capture: could not start a ${track} segment (${(e && e.message) || e})`)
     return null
@@ -1228,7 +1368,7 @@ function startTrackSegment(current, track, stream) {
   seg.done = new Promise((resolve) => {
     // Also runs when the track ends by itself: what was captured up to then is kept.
     recorder.onstop = () => {
-      const blob = new Blob(chunks, { type: current.mime || 'audio/webm' })
+      const blob = new Blob(chunks, { type })
       // The end is fixed when the segment is ended (endTrackSegment), not when the encoder
       // gets round to stopping: after a suspend that can be after the Mac woke up.
       const end = seg.endOffsetMs ?? offsetNow(current)
@@ -1261,6 +1401,7 @@ function endTrackSegment(seg, endOffsetMs) {
 function startSegments(current) {
   current.mic = startTrackSegment(current, 'mic', current.micStream)
   current.system = startTrackSegment(current, 'system', current.systemStream)
+  current.video = videoLive(current) ? startTrackSegment(current, FnScreenVideo.TRACK, current.videoStream) : null
   current.live = true
   current.segmentStartedAt = Date.now()
   current.muteChangedWhilePaused = false
@@ -1268,9 +1409,10 @@ function startSegments(current) {
 
 // End the current segment on every track, all at the same point of the recording.
 function endSegments(current) {
-  const ending = [current.mic, current.system].filter(Boolean)
+  const ending = [current.mic, current.system, current.video].filter(Boolean)
   current.mic = null
   current.system = null
+  current.video = null
   current.live = false
   const at = offsetNow(current)
   return Promise.all(ending.map((seg) => endTrackSegment(seg, at)))
@@ -1528,6 +1670,15 @@ async function beginRecording() {
   const systemPath = profile === 'remote_dual_track' ? systemAudioChoice().path : 'none'
   const systemId = systemPath === 'blackhole' && $('system-source') ? $('system-source').value : ''
 
+  // Record video: the window or screen is picked before anything is opened. Cancel does not
+  // start the recording; "Record without video" starts it with audio only.
+  let videoSource = null
+  if (screenVideoWanted()) {
+    const pick = await pickScreenSource()
+    if (!pick) { setStatus('Not started.', null); return }
+    if (pick !== 'audio') videoSource = pick
+  }
+
   // Native call audio that macOS has not been asked about yet: ask now, while no stream is
   // open. The macOS window blocks Chromium's audio service until it is answered, so it must
   // never be raised underneath a running microphone capture.
@@ -1591,6 +1742,19 @@ async function beginRecording() {
     warning = 'No system-audio source selected. Recording the microphone only. Pick BlackHole 2ch to capture the meeting.'
   }
 
+  // The picked window or screen, video only, after the microphone is open.
+  let videoStream = null
+  let videoWarning = null
+  if (videoSource) {
+    const opened = await openScreenVideo(videoSource)
+    videoStream = opened.stream || null
+    videoWarning = opened.warning || null
+    if (!videoStream) {
+      void diag(`Record video: no video for this recording (${videoWarning})`)
+      videoSource = null
+    }
+  }
+
   const mime = pickMime()
   const startedAt = Date.now()
   rec = {
@@ -1600,7 +1764,9 @@ async function beginRecording() {
     micId,
     systemPath, // 'native' | 'blackhole' | 'none' (room microphone)
     systemId,
-    streams: [micStream, systemStream].filter(Boolean),
+    videoStream,
+    videoMime: videoStream ? FnScreenVideo.pickVideoMime((m) => MediaRecorder.isTypeSupported(m)) : '',
+    streams: [micStream, systemStream, videoStream].filter(Boolean),
     mime: mime || 'audio/webm',
     startedAt,
     // Counts captured time only: stops while paused and while the Mac is asleep.
@@ -1620,6 +1786,7 @@ async function beginRecording() {
     },
     mic: null,
     system: null,
+    video: null,
     live: false,
     segmentStartedAt: 0,
     closing: new Set(),
@@ -1665,6 +1832,11 @@ async function beginRecording() {
     rec.meta.micMutedSpans = rec.mute.spans()
     void diag(`${rec.localId}: recording starts with the microphone muted`)
   }
+  if (videoStream) {
+    const current = rec
+    for (const t of videoStream.getVideoTracks()) t.onended = () => onVideoEnded(current)
+    rec.meta.video = { name: videoSource.name }
+  }
   startSegments(rec)
   void analytics?.capture('recording_started')
   rec.rotateTimer = setInterval(rotate, ROTATE_MS)
@@ -1678,6 +1850,7 @@ async function beginRecording() {
   // Persistent capture status + live meters — the "Call audio" bar moving means the
   // meeting is actually being captured; flat means mic-only.
   rec.meters = setupMeters(micStream, systemStream)
+  sayVideo(videoStream ? `Recording video: ${videoSource.name}` : videoWarning)
   show('meters')
   renderCaptureHealth(rec)
   startCaptureWatch(rec)
@@ -1696,6 +1869,7 @@ async function beginRecording() {
   $('stop-btn').classList.remove('hidden')
   $('signout-btn').disabled = true
   $('system-audio-pref').disabled = true // the path of a running recording cannot change
+  $('screen-video').disabled = true
   setAnnouncePreviewDisabled(true)
   show('rec-indicator')
   rec.timer = setInterval(heartbeat, HEARTBEAT_MS)
@@ -2162,6 +2336,8 @@ async function stopRecording(reason = 'manual') {
   armedMute = startMuted
   resetControls()
   renderMute()
+  sayVideo('')
+  renderScreenVideo()
 
   if (!segments.length) {
     setStatus('Nothing was recorded.', 'error')
@@ -2192,6 +2368,7 @@ async function stopRecording(reason = 'manual') {
     setCaptureNote(null)
   }
   void loadSilenceSetting() // the next Start uses the account's current choice
+  void loadScreenVideoPlan()
   // No button: the Stop button must not be left disabled for the next recording.
   if (uploading) await retryPending(localId)
 
@@ -2254,7 +2431,7 @@ async function uploadSegmentWithRetry(sessionId, s, sha) {
             start_offset_ms: s.startOffsetMs != null ? String(s.startOffsetMs) : undefined,
             duration_ms: s.durationMs != null ? String(s.durationMs) : undefined,
             sha256: sha,
-            mime_type: 'audio/webm',
+            mime_type: FnScreenVideo.segmentType(s.track),
             file_name: `${s.track}-${s.seq}.webm`,
             file_b64: await blobToBase64(s.blob),
           },
@@ -2369,13 +2546,35 @@ async function uploadSegments(localId, meta, seqd) {
 
     let done = 0
     let resumed = 0
-    for (const saved of seqd) {
-      const s = { ...saved, blob: saved.blob || new Blob([await window.desktop.readSegment(localId, saved)], { type: 'audio/webm' }) }
+    let videoDropped = null
+    for (const saved of FnScreenVideo.audioFirst(seqd)) {
+      if (saved.track === FnScreenVideo.TRACK && videoDropped) { done += 1; continue }
+      let s
+      try {
+        s = { ...saved, blob: saved.blob || new Blob([await window.desktop.readSegment(localId, saved)], { type: FnScreenVideo.segmentType(saved.track) }) }
+      } catch (e) {
+        // A damaged video part on this Mac drops the rest of the video, never the meeting.
+        if (saved.track !== FnScreenVideo.TRACK) throw e
+        videoDropped = e.message || 'video part unreadable'
+        await diag(`video for ${localId} not uploaded from part ${saved.seq}: ${videoDropped}`)
+        done += 1
+        continue
+      }
       const sha = await sha256Hex(await s.blob.arrayBuffer())
       const prev = have.get(`${s.track}:${s.seq}`)
       const alreadyUploaded = prev && (prev.sha256 ? prev.sha256 === sha : Number(prev.bytes) === s.blob.size)
       if (alreadyUploaded) {
         resumed += 1
+      } else if (s.track === FnScreenVideo.TRACK) {
+        // The video is a courtesy beside the meeting: a part the server refuses (a plan without
+        // video, a part it will not take) or that will not go up after every retry drops the
+        // rest of the video, and the meeting is finished with its audio.
+        try {
+          await uploadSegmentWithRetry(sessionId, s, sha)
+        } catch (e) {
+          videoDropped = e.message || 'upload failed'
+          await diag(`video for ${localId} not uploaded from part ${s.seq}: ${videoDropped}`)
+        }
       } else {
         await uploadSegmentWithRetry(sessionId, s, sha)
       }
@@ -2433,7 +2632,7 @@ function clockText(seconds) {
 }
 
 function trackLabel(track) {
-  return { mic: 'You', system: 'Call audio' }[track] || track
+  return { mic: 'You', system: 'Call audio', video: 'Video' }[track] || track
 }
 
 function formatLength(seconds) {
@@ -2526,7 +2725,7 @@ function renderIdlePlayer(item) {
 
 async function playLocalRecording(localId) {
   stopLocalPlayback()
-  const { files } = await window.desktop.playback(localId)
+  const files = (await window.desktop.playback(localId)).files.filter((f) => f.track !== FnScreenVideo.TRACK)
   if (!files.length) throw new Error('No playable audio is saved.')
   if (selectedLocalId !== localId) return // another recording was chosen while this one loaded
   const panel = $('local-player'); panel.replaceChildren()
@@ -2821,6 +3020,10 @@ function wireEvents() {
   $('native-audio-settings').onclick = () => { void window.desktop.openSystemAudioSettings() }
   navigator.mediaDevices.addEventListener('devicechange', () => { void onAudioDevicesChanged() })
   renderSystemAudioFields()
+  $('screen-video').addEventListener('change', (e) => {
+    FnScreenVideo.writePreference(prefs(), e.target.checked)
+    renderScreenVideo()
+  })
   $('mode-online').onclick = () => setCaptureProfile('remote_dual_track')
   $('mode-room').onclick = () => setCaptureProfile('room_single_mic')
   $('source').onchange = () => setCaptureProfile($('source').value === 'in_person' ? 'room_single_mic' : 'remote_dual_track', { syncSource: false })

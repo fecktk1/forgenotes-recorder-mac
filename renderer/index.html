@@ -244,6 +244,7 @@
                   <span class="cap" id="cap-system">Call audio</span>
                   <div class="meter"><div id="meter-system" class="meter-fill"></div></div>
                 </div>
+                <p id="cap-video" class="hint hidden"></p>
               </div>
 
               <div id="live-panel" class="live-panel hidden">
@@ -318,6 +319,11 @@
               <label class="set">
                 <div class="txt"><b>Live captions while recording</b><span>Made on this computer and never saved.</span></div>
                 <input id="live-captions" type="checkbox" checked />
+              </label>
+              <!-- Record video (screen-video.js): off unless turned on; a paid plan feature. -->
+              <label id="screen-video-row" class="set hidden">
+                <div class="txt"><b>Record video of online calls</b><span>At Start you pick one window or screen. Nothing else is captured.</span></div>
+                <input id="screen-video" type="checkbox" />
               </label>
             </div>
             <p id="silence-message" class="hint hidden" role="status"></p>
@@ -447,9 +453,25 @@
       </main>
     </div>
 
+    <!-- Record video: the one window or screen to record, picked before each recording. -->
+    <div id="screen-picker" class="screen-picker hidden" role="dialog" aria-modal="true" aria-labelledby="screen-picker-title">
+      <div class="screen-picker-card">
+        <h2 id="screen-picker-title">Choose what to record</h2>
+        <p class="hint">Pick the call's window, or a whole screen. Only what you pick is recorded, with the audio.</p>
+        <p id="screen-picker-access" class="hint hidden" role="status"></p>
+        <div id="screen-picker-list" class="screen-picker-list" role="listbox" aria-label="Windows and screens"></div>
+        <div class="screen-picker-acts">
+          <button id="screen-picker-settings" class="btn hidden" type="button">Open System Settings</button>
+          <button id="screen-picker-cancel" class="btn link" type="button">Cancel</button>
+          <button id="screen-picker-audio" class="btn primary" type="button">Record without video</button>
+        </div>
+      </div>
+    </div>
+
     <script src="capture-clock.js"></script>
     <script src="silence.js"></script>
     <script src="mic-mute.js"></script>
+    <script src="screen-video.js"></script>
     <script src="input-devices.js"></script>
     <script src="sign-in-errors.js"></script>
     <script src="product-analytics.js"></script>

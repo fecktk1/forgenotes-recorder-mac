@@ -16,7 +16,7 @@
 // local-recording (offline) queue, and the gate on system audio. It also tells the
 // renderer when the Mac goes to sleep and wakes (the recording's clock leaves the sleep
 // out), and raises the "Still there?" question outside the window.
-const { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell: desktop, safeStorage, session, powerMonitor, Notification } = require('electron')
+const { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell: desktop, safeStorage, session, powerMonitor, Notification, desktopCapturer, systemPreferences } = require('electron')
 const { autoUpdater } = require('electron-updater')
 const path = require('node:path')
 const fs = require('node:fs/promises')
@@ -56,11 +56,72 @@ function installSystemAudioHandler() {
     } catch {
       // the frame went away while the request was in flight
     }
+    // Record video (renderer/screen-video.js) asks separately, for video only: the call audio
+    // request above it is never mixed with a screen source, so it stays exactly as it was.
+    if (request && request.videoRequested && !request.audioRequested) {
+      answerScreenVideo(trustedFrame, callback)
+      return
+    }
     const answer = systemAudio.displayMediaResponse(request, { nativeSupported: NATIVE_SYSTEM_AUDIO, trustedFrame })
     appendLog(`system-audio: capture request ${answer ? 'answered with native loopback' : 'refused'} (macOS ${SYSTEM_VERSION})`)
     if (answer) callback(answer)
     else callback() // getDisplayMedia() rejects in the renderer
   })
+}
+
+// ---------- screen video (Record video) ----------
+// The windows and screens the person can pick for one recording, with small pictures, leaving
+// out this app's own windows; and the pick itself, held for the next video request only. Only
+// the pick is ever granted: with no pick, or a pick that is gone, the request is refused and
+// the recording carries on with its audio. Listing other apps' windows needs macOS Screen
+// Recording permission (System Settings > Privacy & Security > Screen & System Audio
+// Recording); macOS applies a change to it only after the app reopens.
+let chosenSource = null // { id, at }
+let lastScreenGrant = null // { chosen, honoured }: what the last video request was answered with
+const CHOSEN_SOURCE_TTL_MS = 60 * 1000
+
+function takeChosenSource() {
+  const pick = chosenSource
+  chosenSource = null
+  return pick && Date.now() - pick.at < CHOSEN_SOURCE_TTL_MS ? pick.id : null
+}
+
+// Development only: FORGENOTES_FAKE_SCREEN_ACCESS=denied shows what a Mac without the
+// permission shows. Ignored in a packaged app.
+function screenAccess() {
+  if (!app.isPackaged && process.env.FORGENOTES_FAKE_SCREEN_ACCESS) return process.env.FORGENOTES_FAKE_SCREEN_ACCESS
+  try {
+    return systemPreferences.getMediaAccessStatus('screen')
+  } catch {
+    return 'unknown'
+  }
+}
+
+function ownMediaSourceIds() {
+  return new Set(BrowserWindow.getAllWindows().map((w) => { try { return w.getMediaSourceId() } catch { return null } }).filter(Boolean))
+}
+
+function answerScreenVideo(trustedFrame, callback) {
+  const chosen = takeChosenSource()
+  lastScreenGrant = { chosen: Boolean(chosen), honoured: false }
+  if (!trustedFrame || !chosen || screenAccess() !== 'granted') {
+    appendLog(`screen-video: capture request refused (${!trustedFrame ? 'not the recorder' : !chosen ? 'nothing picked' : 'no Screen Recording permission'})`)
+    callback()
+    return
+  }
+  desktopCapturer
+    .getSources({ types: ['window', 'screen'], thumbnailSize: { width: 0, height: 0 }, fetchWindowIcons: false })
+    .then((sources) => {
+      const picked = sources.find((s) => s.id === chosen && !ownMediaSourceIds().has(s.id))
+      lastScreenGrant = { chosen: true, honoured: Boolean(picked) }
+      appendLog(`screen-video: capture request ${picked ? 'answered with the chosen source' : 'refused: the chosen source is gone'}`)
+      if (picked) callback({ video: picked })
+      else callback()
+    })
+    .catch((err) => {
+      appendLog(`screen-video: desktopCapturer.getSources failed: ${err && err.message}`)
+      callback()
+    })
 }
 
 async function loadConfig() {
@@ -326,6 +387,41 @@ ipcMain.handle('device:id', async () => deviceIds().get())
 ipcMain.handle('open:external', async (_e, url) => {
   if (typeof url === 'string' && /^https?:\/\//i.test(url)) await desktop.openExternal(url)
   return true
+})
+
+// ---------- IPC: screen video ----------
+// { access, sources }: access is macOS Screen Recording permission ('granted', 'denied',
+// 'not-determined', 'restricted'); sources are listed only once it is granted. Asking for them
+// while it is undecided is what makes macOS ask (and list this app in System Settings).
+ipcMain.handle('screen:sources', async () => {
+  const access = screenAccess()
+  if (access !== 'granted') {
+    if (access === 'not-determined') {
+      await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 1, height: 1 } }).catch(() => {})
+    }
+    return { access: screenAccess(), sources: [] }
+  }
+  const own = ownMediaSourceIds()
+  const sources = await desktopCapturer.getSources({ types: ['window', 'screen'], thumbnailSize: { width: 320, height: 180 }, fetchWindowIcons: false })
+  return {
+    access,
+    sources: sources
+      .filter((s) => !own.has(s.id) && !(s.thumbnail && s.thumbnail.isEmpty()))
+      .map((s) => ({ id: s.id, name: s.name, thumbnail: s.thumbnail.toDataURL() })),
+  }
+})
+ipcMain.handle('screen:grant', async () => lastScreenGrant)
+ipcMain.handle('screen:choose', async (_e, id) => {
+  chosenSource = typeof id === 'string' && /^(window|screen):[\w:-]{1,80}$/.test(id) ? { id, at: Date.now() } : null
+  return Boolean(chosenSource)
+})
+ipcMain.handle('screen:open-settings', async () => {
+  try {
+    await desktop.openExternal('x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_ScreenCapture')
+    return true
+  } catch {
+    return false
+  }
 })
 
 // Free disk space on the recordings volume (preflight). statfs is Node 18.15+/Electron;
