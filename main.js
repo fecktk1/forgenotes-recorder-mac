@@ -101,6 +101,15 @@ function ownMediaSourceIds() {
   return new Set(BrowserWindow.getAllWindows().map((w) => { try { return w.getMediaSourceId() } catch { return null } }).filter(Boolean))
 }
 
+// This app's own windows: its BrowserWindows by id, and by name the windows macOS lists for it
+// that are not BrowserWindows (the menu bar item is one, named after the app).
+function isOwnSource(source, ids = ownMediaSourceIds()) {
+  if (ids.has(source.id)) return true
+  if (!String(source.id).startsWith('window:')) return false
+  const names = new Set(['ForgeNotes Recorder', app.getName(), ...BrowserWindow.getAllWindows().map((w) => w.getTitle())].map((n) => String(n || '').trim()).filter(Boolean))
+  return names.has(String(source.name || '').trim())
+}
+
 function answerScreenVideo(trustedFrame, callback) {
   const chosen = takeChosenSource()
   lastScreenGrant = { chosen: Boolean(chosen), honoured: false }
@@ -112,7 +121,7 @@ function answerScreenVideo(trustedFrame, callback) {
   desktopCapturer
     .getSources({ types: ['window', 'screen'], thumbnailSize: { width: 0, height: 0 }, fetchWindowIcons: false })
     .then((sources) => {
-      const picked = sources.find((s) => s.id === chosen && !ownMediaSourceIds().has(s.id))
+      const picked = sources.find((s) => s.id === chosen && !isOwnSource(s))
       lastScreenGrant = { chosen: true, honoured: Boolean(picked) }
       appendLog(`screen-video: capture request ${picked ? 'answered with the chosen source' : 'refused: the chosen source is gone'}`)
       if (picked) callback({ video: picked })
@@ -406,7 +415,7 @@ ipcMain.handle('screen:sources', async () => {
   return {
     access,
     sources: sources
-      .filter((s) => !own.has(s.id) && !(s.thumbnail && s.thumbnail.isEmpty()))
+      .filter((s) => !isOwnSource(s, own) && !(s.thumbnail && s.thumbnail.isEmpty()))
       .map((s) => ({ id: s.id, name: s.name, thumbnail: s.thumbnail.toDataURL() })),
   }
 })

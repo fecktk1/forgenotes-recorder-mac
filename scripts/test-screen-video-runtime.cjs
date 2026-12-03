@@ -125,6 +125,7 @@ app.whenReady().then(async () => {
   await until('the sources', () => run(`document.querySelectorAll('#screen-picker-list .screen-tile').length > 0`))
   const names = await run(`[...document.querySelectorAll('#screen-picker-list .screen-tile span')].map((s) => s.textContent)`)
   assert.ok(!names.includes(win.getTitle()), 'the app’s own window is not offered')
+  assert.ok(!names.includes('ForgeNotes Recorder'), 'nor the menu bar item, or any window named after the app')
   const picked = await run(`(() => { const tiles = [...document.querySelectorAll('#screen-picker-list .screen-tile')];
     const tile = tiles.find((t) => /screen|display/i.test(t.textContent)) || tiles[tiles.length - 1]; tile.click(); return tile.textContent })()`)
   await until('recording to start', () => visible('stop-btn'))
