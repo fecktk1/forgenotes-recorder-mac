@@ -41,6 +41,123 @@ export const EXCEPTIONS = {
     reviewBy: '2026-12-05',
     leftOutOfApp: true,
   },
+  // Agreed by the owner on 2026-12-03 (as for Windows on 2026-12-02, fecktk1/forgenotes-recorder#51).
+  // tar advisories published after 1 December, fixed only in tar 8.1.0 (2 December, inside the
+  // 7-day cooldown). Upgrade tar on or after 9 December and remove these entries.
+  'GHSA-mhqm-9wj8-w7r4': {
+    package: 'tar',
+    reason: 'Archive extraction flaw in tar. In the app\'s dependencies only as onnxruntime-node\'s install-time dependency (through @huggingface/transformers): the app never loads it, and it is left out of the packaged app with onnxruntime-node (build.files, checked by this gate). electron-builder also unpacks with it on the build machine, with this repository as its only input.',
+    reviewBy: '2026-12-09',
+    leftOutOfApp: true,
+  },
+  'GHSA-jmj2-9c5q-vw73': {
+    package: 'tar',
+    reason: 'Archive extraction flaw in tar. In the app\'s dependencies only as onnxruntime-node\'s install-time dependency (through @huggingface/transformers): the app never loads it, and it is left out of the packaged app with onnxruntime-node (build.files, checked by this gate). electron-builder also unpacks with it on the build machine, with this repository as its only input.',
+    reviewBy: '2026-12-09',
+    leftOutOfApp: true,
+  },
+  'GHSA-hqgx-p3r3-2cfg': {
+    package: 'tar',
+    reason: 'Archive extraction flaw in tar. In the app\'s dependencies only as onnxruntime-node\'s install-time dependency (through @huggingface/transformers): the app never loads it, and it is left out of the packaged app with onnxruntime-node (build.files, checked by this gate). electron-builder also unpacks with it on the build machine, with this repository as its only input.',
+    reviewBy: '2026-12-09',
+    leftOutOfApp: true,
+  },
+  'GHSA-gvrf-jx37-rjv5': {
+    package: 'tar',
+    reason: 'Archive extraction flaw in tar. In the app\'s dependencies only as onnxruntime-node\'s install-time dependency (through @huggingface/transformers): the app never loads it, and it is left out of the packaged app with onnxruntime-node (build.files, checked by this gate). electron-builder also unpacks with it on the build machine, with this repository as its only input.',
+    reviewBy: '2026-12-09',
+    leftOutOfApp: true,
+  },
+  'GHSA-6wwr-g865-f46r': {
+    package: 'tar',
+    reason: 'Archive extraction flaw in tar. In the app\'s dependencies only as onnxruntime-node\'s install-time dependency (through @huggingface/transformers): the app never loads it, and it is left out of the packaged app with onnxruntime-node (build.files, checked by this gate). electron-builder also unpacks with it on the build machine, with this repository as its only input.',
+    reviewBy: '2026-12-09',
+    leftOutOfApp: true,
+  },
+  'GHSA-4pf9-5fpx-xmr6': {
+    package: 'tar',
+    reason: 'Archive extraction flaw in tar. In the app\'s dependencies only as onnxruntime-node\'s install-time dependency (through @huggingface/transformers): the app never loads it, and it is left out of the packaged app with onnxruntime-node (build.files, checked by this gate). electron-builder also unpacks with it on the build machine, with this repository as its only input.',
+    reviewBy: '2026-12-09',
+    leftOutOfApp: true,
+  },
+  'GHSA-3wwj-8j6r-q339': {
+    package: 'tar',
+    reason: 'Archive extraction flaw in tar. In the app\'s dependencies only as onnxruntime-node\'s install-time dependency (through @huggingface/transformers): the app never loads it, and it is left out of the packaged app with onnxruntime-node (build.files, checked by this gate). electron-builder also unpacks with it on the build machine, with this repository as its only input.',
+    reviewBy: '2026-12-09',
+    leftOutOfApp: true,
+  },
+  'GHSA-98v3-7xjr-fg83': {
+    package: 'tar',
+    reason: 'Archive extraction flaw in tar. In the app\'s dependencies only as onnxruntime-node\'s install-time dependency (through @huggingface/transformers): the app never loads it, and it is left out of the packaged app with onnxruntime-node (build.files, checked by this gate). electron-builder also unpacks with it on the build machine, with this repository as its only input.',
+    reviewBy: '2026-12-09',
+    leftOutOfApp: true,
+  },
+  'GHSA-wpwg-r92p-fjjh': {
+    package: 'tar',
+    reason: 'Archive extraction flaw in tar. In the app\'s dependencies only as onnxruntime-node\'s install-time dependency (through @huggingface/transformers): the app never loads it, and it is left out of the packaged app with onnxruntime-node (build.files, checked by this gate). electron-builder also unpacks with it on the build machine, with this repository as its only input.',
+    reviewBy: '2026-12-09',
+    leftOutOfApp: true,
+  },
+  'GHSA-rgjp-p5j7-w36x': {
+    package: 'tar',
+    reason: 'Archive extraction flaw in tar. In the app\'s dependencies only as onnxruntime-node\'s install-time dependency (through @huggingface/transformers): the app never loads it, and it is left out of the packaged app with onnxruntime-node (build.files, checked by this gate). electron-builder also unpacks with it on the build machine, with this repository as its only input.',
+    reviewBy: '2026-12-09',
+    leftOutOfApp: true,
+  },
+  'GHSA-qv2w-fc3h-pm27': {
+    package: 'tar',
+    reason: 'Archive extraction flaw in tar. In the app\'s dependencies only as onnxruntime-node\'s install-time dependency (through @huggingface/transformers): the app never loads it, and it is left out of the packaged app with onnxruntime-node (build.files, checked by this gate). electron-builder also unpacks with it on the build machine, with this repository as its only input.',
+    reviewBy: '2026-12-09',
+    leftOutOfApp: true,
+  },
+  'GHSA-p96f-8xj2-g85p': {
+    package: 'tar',
+    reason: 'Archive extraction flaw in tar. In the app\'s dependencies only as onnxruntime-node\'s install-time dependency (through @huggingface/transformers): the app never loads it, and it is left out of the packaged app with onnxruntime-node (build.files, checked by this gate). electron-builder also unpacks with it on the build machine, with this repository as its only input.',
+    reviewBy: '2026-12-09',
+    leftOutOfApp: true,
+  },
+  'GHSA-mpg7-vg3p-wc3m': {
+    package: 'tar',
+    reason: 'Archive extraction flaw in tar. In the app\'s dependencies only as onnxruntime-node\'s install-time dependency (through @huggingface/transformers): the app never loads it, and it is left out of the packaged app with onnxruntime-node (build.files, checked by this gate). electron-builder also unpacks with it on the build machine, with this repository as its only input.',
+    reviewBy: '2026-12-09',
+    leftOutOfApp: true,
+  },
+  'GHSA-ffhw-4r4q-5cwv': {
+    package: 'tar',
+    reason: 'Archive extraction flaw in tar. In the app\'s dependencies only as onnxruntime-node\'s install-time dependency (through @huggingface/transformers): the app never loads it, and it is left out of the packaged app with onnxruntime-node (build.files, checked by this gate). electron-builder also unpacks with it on the build machine, with this repository as its only input.',
+    reviewBy: '2026-12-09',
+    leftOutOfApp: true,
+  },
+  'GHSA-7c32-79xj-j3jp': {
+    package: 'tar',
+    reason: 'Archive extraction flaw in tar. In the app\'s dependencies only as onnxruntime-node\'s install-time dependency (through @huggingface/transformers): the app never loads it, and it is left out of the packaged app with onnxruntime-node (build.files, checked by this gate). electron-builder also unpacks with it on the build machine, with this repository as its only input.',
+    reviewBy: '2026-12-09',
+    leftOutOfApp: true,
+  },
+  'GHSA-72fp-85cc-g945': {
+    package: 'tar',
+    reason: 'Archive extraction flaw in tar. In the app\'s dependencies only as onnxruntime-node\'s install-time dependency (through @huggingface/transformers): the app never loads it, and it is left out of the packaged app with onnxruntime-node (build.files, checked by this gate). electron-builder also unpacks with it on the build machine, with this repository as its only input.',
+    reviewBy: '2026-12-09',
+    leftOutOfApp: true,
+  },
+  'GHSA-ph3c-p786-j4rp': {
+    package: 'tar',
+    reason: 'Archive extraction flaw in tar. In the app\'s dependencies only as onnxruntime-node\'s install-time dependency (through @huggingface/transformers): the app never loads it, and it is left out of the packaged app with onnxruntime-node (build.files, checked by this gate). electron-builder also unpacks with it on the build machine, with this repository as its only input.',
+    reviewBy: '2026-12-09',
+    leftOutOfApp: true,
+  },
+  'GHSA-xm6h-2993-3ch9': {
+    package: 'tar',
+    reason: 'Archive extraction flaw in tar. In the app\'s dependencies only as onnxruntime-node\'s install-time dependency (through @huggingface/transformers): the app never loads it, and it is left out of the packaged app with onnxruntime-node (build.files, checked by this gate). electron-builder also unpacks with it on the build machine, with this repository as its only input.',
+    reviewBy: '2026-12-09',
+    leftOutOfApp: true,
+  },
+  'GHSA-9hmx-4f52-v64x': {
+    package: 'tar',
+    reason: 'Archive extraction flaw in tar. In the app\'s dependencies only as onnxruntime-node\'s install-time dependency (through @huggingface/transformers): the app never loads it, and it is left out of the packaged app with onnxruntime-node (build.files, checked by this gate). electron-builder also unpacks with it on the build machine, with this repository as its only input.',
+    reviewBy: '2026-12-09',
+    leftOutOfApp: true,
+  },
 }
 
 // Whether the packaged app leaves out every copy of a package that the lockfile installs
