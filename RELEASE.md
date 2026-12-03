@@ -2,7 +2,24 @@
 
 This repository ships macOS only. Windows ships separately from `fecktk1/forgenotes-recorder`.
 
-## Version 0.17.0 (not released)
+## Version 0.18.0
+
+Record video, as on Windows 1.7.0 (fecktk1/forgenotes-recorder#51). The server is unchanged and shared: video parts and upload-file track `video` (fecktk1/social-os#943), the mp4 and its key frames (#944), notes that wait for the frames (#945). Plan feature `screen_video`, Pro and up.
+
+- **Record video of online calls** in Settings > Recording, off unless turned on, shown to a signed-in account whose plan has it (or whose plan cannot be read: the server then refuses video parts, never the audio). At Start a picker shows each window and screen with a picture, this app's own windows left out. Cancel does not start; "Record without video" starts audio only.
+- macOS Screen Recording permission: until it is granted the picker lists nothing and says where to grant it (System Settings > Privacy & Security > Screen & System Audio Recording, with a button to that pane) and that the app must reopen. "Record without video" always works.
+- The video is asked for on its own (getDisplayMedia, video only), after the microphone. The call-audio request and its answer (native loopback on macOS 14.2+, BlackHole before) are unchanged, and are never mixed with a screen source. Main grants only the person's pick: no pick, a pick that is gone, or no permission, and the recording has no video and says so.
+- The pick is a third track beside the microphone and the call audio: the same one-minute segments, the same local copy and recovery, uploaded after the audio as track `video` (720p at most, 10 fps, about 600 kbit/s, VP9). A window that closes stops the video and the audio carries on. A video part the server refuses, that will not upload, or that is damaged on disk drops the rest of the video, never the meeting.
+- Shared file `renderer/screen-video.js` (identical to Windows; `scripts/test-screen-video.cjs`). On a real screen: `npm run test:screen-video` (as the Mac is, and with `FORGENOTES_FAKE_SCREEN_ACCESS=denied`, a development-only override).
+
+Notes for the GitHub release (paste-ready):
+```
+ForgeNotes Recorder 0.18.0 for macOS
+- Record video of an online call (Pro and up): turn on Record video of online calls in Settings, press Start and pick the call's window or a screen. Only what you pick is recorded, with the audio, and the meeting page shows the video next to the transcript.
+- Off unless you turn it on. macOS asks for Screen Recording permission once; the picker says where to allow it. If the window you picked has closed, ForgeNotes records audio only and says so.
+```
+
+## Version 0.17.0
 
 One release with Mute my microphone (below) and the live captions fixes (pull request 55, stacked on it).
 

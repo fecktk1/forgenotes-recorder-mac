@@ -270,16 +270,26 @@ test('the two capture paths cannot both be opened for one recording', () => {
   // Every native request goes through the one bounded opener: a pending macOS window can
   // never leave Start or the device check waiting without end.
   assert.equal(app.split('openNativeSystemStream()').length - 1, 2, 'defined once, called once (inside openNativeWithin)')
-  assert.equal(app.split('getDisplayMedia(').length - 1, 1, 'native capture is requested from exactly one place')
-  assert.match(app, /getDisplayMedia\(\{ audio: \{ \.\.\.RAW_AUDIO \}, video: false \}\)/, 'audio only: no screen capture')
+  // Two requests, never mixed: call audio (audio only) and Record video (video only, its own
+  // request, only after the person picked a window or screen).
+  assert.equal(app.split('getDisplayMedia(').length - 1, 2, 'one request for call audio, one for Record video')
+  assert.match(app, /getDisplayMedia\(\{ audio: \{ \.\.\.RAW_AUDIO \}, video: false \}\)/, 'call audio: no screen capture')
+  assert.match(app, /getDisplayMedia\(\{ video: true, audio: false \}\)/, 'Record video: no audio in the video request')
   // Room mode records no call audio on either path.
   assert.match(app, /const systemPath = profile === 'remote_dual_track' \? systemAudioChoice\(\)\.path : 'none'/)
 })
 
-test('main never enumerates screens and only answers through the shared decision', () => {
+test('call audio never involves screen sources; Record video is a separate, video-only answer', () => {
   const main = read('main.js')
-  assert.doesNotMatch(main, /desktopCapturer/, 'no screen sources: Screen Recording permission must not be requested')
+  const handler = main.slice(main.indexOf('function installSystemAudioHandler()'), main.indexOf('// ---------- screen video'))
+  assert.ok(handler.length > 0)
+  assert.doesNotMatch(handler, /desktopCapturer/, 'the call-audio answer never lists screens')
+  assert.match(handler, /if \(request && request\.videoRequested && !request\.audioRequested\) \{\n\s+answerScreenVideo\(trustedFrame, callback\)/, 'only a video-only request goes to Record video')
   assert.match(main, /systemAudio\.displayMediaResponse\(request, \{ nativeSupported: NATIVE_SYSTEM_AUDIO, trustedFrame \}\)/)
+  // Record video lists other apps' windows only with Screen Recording permission granted, and
+  // grants only the person's pick, never a stand-in screen.
+  assert.match(main, /if \(access !== 'granted'\) \{/)
+  assert.match(main, /if \(picked\) callback\(\{ video: picked \}\)\n\s+else callback\(\)/)
   assert.doesNotMatch(main, /loopbackWithMute/, 'the user must keep hearing the call')
 })
 

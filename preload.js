@@ -46,6 +46,14 @@ contextBridge.exposeInMainWorld('desktop', {
   systemAudioInfo: () => ipcRenderer.invoke('system-audio:info'),
   openSystemAudioSettings: () => ipcRenderer.invoke('system-audio:open-settings'),
 
+  // Record video: { access, sources } to pick from (sources only once macOS Screen Recording
+  // permission is granted), the pick for the next recording, whether the last video request
+  // was answered with that pick, and the System Settings pane for the permission.
+  screenSources: () => ipcRenderer.invoke('screen:sources'),
+  chooseScreenSource: (id) => ipcRenderer.invoke('screen:choose', id),
+  screenGrant: () => ipcRenderer.invoke('screen:grant'),
+  openScreenSettings: () => ipcRenderer.invoke('screen:open-settings'),
+
   // The shipped recording-announcement voices (renderer/announce/voices.json); null if unreadable.
   announceVoices: () => ipcRenderer.invoke('announce:voices'),
 
