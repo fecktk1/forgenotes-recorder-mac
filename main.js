@@ -22,6 +22,7 @@ const path = require('node:path')
 const fs = require('node:fs/promises')
 const systemAudio = require('./renderer/system-audio.js')
 const { createShell, windowChrome, glassQuery, HAS_GLASS } = require('./shell')
+const { createSsoManager, isSsoCallbackUrl } = require('./sso-auth')
 
 const USER_DATA = () => app.getPath('userData')
 const AUTH_FILE = () => path.join(USER_DATA(), 'auth.bin')
@@ -680,11 +681,35 @@ const WIDGET_GROUP = 'X36AQ2X3XN.io.thecontentforge.forgenotes'
 
 let calendar = null // meeting reminders from the calendar (below)
 
+const sso = createSsoManager({
+  loadConfig,
+  openExternal: (url) => desktop.openExternal(url),
+  showMain: () => shell.showMain(),
+  notify: (payload) => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('sso:result', payload)
+  },
+  log: appendLog,
+})
+ipcMain.handle('sso:available', (event) => {
+  if (!isRecorderFrame(event.senderFrame)) return { available: false }
+  return sso.checkAvailable()
+})
+ipcMain.handle('sso:start', (event, email) => {
+  if (!isRecorderFrame(event.senderFrame)) throw new Error('ipc_sender_rejected')
+  return sso.start(email)
+})
+ipcMain.handle('sso:cancel', (event) => {
+  if (!isRecorderFrame(event.senderFrame)) throw new Error('ipc_sender_rejected')
+  return sso.cancel()
+})
+
 // Menu bar icon and popover, the floating bar, the menus and Check for Updates (shell.js).
 const shell = createShell({
   getMainWindow: () => mainWindow,
   isRecorderFrame,
   notesHost: () => notesHost,
+  canHandleLink: isSsoCallbackUrl,
+  onExternalLink: (url) => sso.handleCallbackUrl(url),
   // The widget extension (widget/) reads this file from the group folder it shares with
   // the app. Replaced whole, so the widget never reads half of one.
   writeNotesSnapshot: (snapshot) => {
@@ -846,7 +871,10 @@ calendar = createCalendarReminders({
   log: appendLog,
 })
 // Development and tests only, like the shell's.
-if (!app.isPackaged) global.__forgenotesCalendar = calendar
+if (!app.isPackaged) {
+  global.__forgenotesCalendar = calendar
+  global.__forgenotesSso = sso
+}
 
 // The page's session: { userId, accessToken, expiresAt (ms) }, or null when signed out. The
 // token is used only for the upcoming-meetings request and is never written anywhere.
@@ -887,7 +915,10 @@ app.whenReady().then(() => {
   })
   app.on('activate', () => calendar.poke())
   app.on('did-become-active', () => calendar.poke())
-  app.on('before-quit', () => calendar.stop())
+  app.on('before-quit', () => {
+    sso.cancel()
+    calendar.stop()
+  })
 })
 
 app.on('window-all-closed', () => {
