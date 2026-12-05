@@ -247,7 +247,7 @@ function createShell(options) {
     if (typeof options.meetings !== 'function') return []
     try { return cleanMeetingList(options.meetings()) } catch { return [] }
   }
-  const shared = () => ({ ...state, muteKey: keyLabel(muteKey), muteShortcut: keyLabel(chosenMuteKey()), popoverMax: popoverMaxHeight(), notes: { waiting: notes().count(account), key: keyLabel(noteKey), recent: account ? recentNotes.slice(0, 3) : [], account: account || null }, meetings: state.signedIn && account ? meetings() : [] })
+  const shared = () => ({ ...state, muteKey: keyLabel(muteKey), muteShortcut: keyLabel(chosenMuteKey()), popoverMax: popoverMaxHeight(), notes: { waiting: notes().count(account), key: keyLabel(noteKey), recent: account ? recentNotes.slice(0, 3) : [], account: account || null }, meetings: state.signedIn ? meetings() : [] })
   function broadcast() {
     const next = shared()
     for (const w of surfaces()) w.webContents.send('surface:state', next)
