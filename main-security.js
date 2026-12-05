@@ -56,7 +56,7 @@ function isPermissionAllowed({ permission, mediaTypes, mediaType, isTrustedOrigi
     if (Array.isArray(mediaTypes) && mediaTypes.length > 0) {
       return mediaTypes.every((type) => type === 'audio')
     }
-    if (typeof mediaType === 'string' && mediaType && mediaType !== 'audio') {
+    if (typeof mediaType === 'string' && mediaType === 'video') {
       return false
     }
   }

@@ -94,9 +94,11 @@ test('F-22: packaged builds ignore writable userData/config.json and CSP pins co
   assert.ok(connectMatch, 'CSP declares connect-src')
   const connectSources = connectMatch[1].trim().split(/\s+/)
   assert.ok(!connectSources.includes('https:'), 'CSP connect-src must not allow wildcard https:')
+  assert.ok(!connectSources.includes('https://api.thecontentforge.io'), 'unused origin removed for Win/Mac parity')
   assert.ok(connectSources.includes('https://andrimdaxlxcqgqdqrbz.supabase.co'))
   assert.ok(connectSources.includes('https://notes.thecontentforge.io'))
   assert.ok(connectSources.includes('https://huggingface.co'))
+  assert.ok(connectSources.includes('https://*.huggingface.co'))
   assert.ok(connectSources.includes('https://*.hf.co'))
 
   for (const surface of ['renderer/surfaces/bar.html', 'renderer/surfaces/note.html', 'renderer/surfaces/popover.html']) {
@@ -200,22 +202,39 @@ test('F-29: AAL1 token is not persisted until MFA completes, and getToken serial
   assert.equal(t2, 'fresh-access')
   assert.deepEqual(persisted, ['aal2-refresh', 'fresh-refresh'])
 
+  // Step 3b: Sequential second refresh after expiry succeeds (refreshInFlight cleared cleanly).
+  state.expires_at = 1_000_000 + 1000
+  const secondRefresh = manager.getToken()
+  assert.equal(refreshCalls, 2, 'second expiry triggers a fresh refresh')
+  resolveRefresh({ access_token: 'fresh-access-2', refresh_token: 'fresh-refresh-2', expires_in: 3600, user: { id: 'u1' } })
+  assert.equal(await secondRefresh, 'fresh-access-2')
+  assert.deepEqual(persisted, ['aal2-refresh', 'fresh-refresh', 'fresh-refresh-2'])
+
   // Step 4: Stale refresh resolving after signOut() (bumpGeneration) is discarded.
   state.expires_at = 1_000_000 + 1000 // expiring soon
   const staleCall = manager.getToken()
-  assert.equal(refreshCalls, 2)
+  assert.equal(refreshCalls, 3)
   // User signs out while refresh is in flight.
   manager.bumpGeneration()
   state = null
   resolveRefresh({ access_token: 'stale-access', refresh_token: 'stale-refresh', expires_in: 3600, user: { id: 'u1' } })
   await assert.rejects(() => staleCall, /session_superseded/)
   assert.equal(state, null, 'stale refresh does not resurrect signed-out auth')
-  assert.deepEqual(persisted, ['aal2-refresh', 'fresh-refresh'], 'stale refresh token is never persisted')
+  assert.deepEqual(persisted, ['aal2-refresh', 'fresh-refresh', 'fresh-refresh-2'], 'stale refresh token is never persisted')
+
+  // Verify AAL1 calendar guard, MFA input clearing on success, and fromBoot secureClear in app.js.
+  const app = read('renderer/app.js')
+  assert.match(app, /function shareCalendarSession\(\) \{\n\s+window\.desktop\.calendarSession\?\.\(isAuthenticated\(\)/)
+  assert.match(app, /await enterRecorderOrMfa\(\{ fromBoot: true \}\)/)
+  assert.match(app, /if \(fromBoot\) await window\.desktop\.secureClear\(\)/)
+  assert.match(app, /localRecordMode = false\n\s+\$\('mfa-code'\)\.value = ''\n\s+\$\('mfa-recovery-code'\)\.value = ''/)
 })
 
 // ── F-29: Permission request/check policy ─────────────────────────────────────
 test('F-29: permission policy allows only audio/display media for trusted origin', () => {
   assert.equal(isPermissionAllowed({ permission: 'media', mediaTypes: ['audio'], isTrustedOrigin: true }), true)
+  assert.equal(isPermissionAllowed({ permission: 'media', mediaType: 'audio', isTrustedOrigin: true }), true)
+  assert.equal(isPermissionAllowed({ permission: 'media', mediaType: 'unknown', isTrustedOrigin: true }), true)
   assert.equal(isPermissionAllowed({ permission: 'audioCapture', isTrustedOrigin: true }), true)
   assert.equal(isPermissionAllowed({ permission: 'display-capture', isTrustedOrigin: true }), true)
 

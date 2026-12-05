@@ -104,7 +104,7 @@ async function boot() {
     authManager.bumpGeneration()
     try {
       await refreshSession(refresh, { pendingMfa: true })
-      await enterRecorderOrMfa()
+      await enterRecorderOrMfa({ fromBoot: true })
     } catch {
       auth = null
       show('login-view')
@@ -233,7 +233,7 @@ function setMfaRecoveryMode(useRecovery) {
   }
 }
 
-async function enterRecorderOrMfa() {
+async function enterRecorderOrMfa({ fromBoot = false } = {}) {
   if (!auth?.access_token) {
     await enterRecorder()
     return
@@ -259,6 +259,7 @@ async function enterRecorderOrMfa() {
   }
   if (check.gate === 'verify') {
     pendingMfaFactorId = check.factorId
+    if (fromBoot) await window.desktop.secureClear()
     await window.desktop.setAuthUser?.(null)
     await refreshPending()
     hide('login-view')
@@ -276,6 +277,7 @@ async function enterRecorderOrMfa() {
   }
   if (check.gate === 'enroll') {
     pendingMfaFactorId = null
+    if (fromBoot) await window.desktop.secureClear()
     await window.desktop.setAuthUser?.(null)
     await refreshPending()
     hide('login-view')
@@ -287,6 +289,8 @@ async function enterRecorderOrMfa() {
   }
   pendingMfaFactorId = null
   localRecordMode = false
+  $('mfa-code').value = ''
+  $('mfa-recovery-code').value = ''
   hide('mfa-view')
   hide('mfa-enroll-view')
   await authManager.completeMfa()
@@ -487,12 +491,12 @@ window.desktop.onShellCommand?.(async (command) => {
 // token: handed over whenever it changes, null when signed out, and renewed when main asks.
 // Main never renews the sign-in itself, so the two never compete for one refresh token.
 function shareCalendarSession() {
-  window.desktop.calendarSession?.(auth && auth.user_id
+  window.desktop.calendarSession?.(isAuthenticated()
     ? { userId: auth.user_id, accessToken: auth.access_token, expiresAt: auth.expires_at }
     : null)
 }
 window.desktop.onCalendarSessionRequest?.(async () => {
-  if (auth) {
+  if (isAuthenticated()) {
     try { await getToken() } catch { /* answered with what is held; the next try renews */ }
   }
   shareCalendarSession()
