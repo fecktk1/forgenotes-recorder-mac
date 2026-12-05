@@ -163,6 +163,27 @@ export const EXCEPTIONS = {
     reviewBy: '2026-12-09',
     leftOutOfApp: true,
   },
+  'GHSA-9239-v992-p74f': {
+    package: 'tar',
+    reason: 'Archive decompression ratio flaw in tar. In the app\'s dependencies only as onnxruntime-node\'s install-time dependency (through @huggingface/transformers): the app never loads it, and it is left out of the packaged app with onnxruntime-node (build.files, checked by this gate). electron-builder also unpacks with it on the build machine, with this repository as its only input.',
+    reviewBy: '2026-12-09',
+    leftOutOfApp: true,
+  },
+  'GHSA-w3gc-668g-rf8f': {
+    package: 'cross-spawn',
+    reason: 'Command injection on Windows when the command is not a plain program name or path. Reached only through electron-builder (builder-util), which runs on the build machine with this repository as its only input. It does not ship in the app.',
+    reviewBy: '2026-12-08',
+  },
+  'GHSA-c6wh-w8c3-cv3g': {
+    package: 'glob',
+    reason: 'Absolute ignore pattern bypass when root/cwd contains braces. Reached only through electron-builder on the build machine with this repository as its only input; does not ship in the app.',
+    reviewBy: '2026-12-12',
+  },
+  'GHSA-3924-r96c-gp9w': {
+    package: 'minimatch',
+    reason: 'Low-severity cache-key weighting issue in minimatch. Reached only through electron-builder on the build machine with this repository as its only input; does not ship in the app.',
+    reviewBy: '2026-12-12',
+  },
 }
 
 // Whether the packaged app leaves out every copy of a package that the lockfile installs
