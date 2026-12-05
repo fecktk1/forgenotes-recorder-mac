@@ -269,3 +269,42 @@ test('the clock set back after a reminder brings no second one', async () => {
   await w.advance(15 * MIN)
   assert.deepEqual(w.shown, ['Weekly sync'])
 })
+
+test('calendar autoStart settings are isolated per user and never leak across accounts', async () => {
+  const store = new Map()
+  let clock = T0 - 10 * MIN
+  const started = []
+  const app = createCalendarReminders({
+    now: () => clock,
+    setTimer: () => ({}),
+    clearTimer: () => {},
+    supabaseUrl: () => 'https://api.example.test',
+    apiKey: () => 'sb_publishable_test',
+    request: async () => ({ status: 200, json: async () => [] }),
+    requestSession: async () => {},
+    isRecording: () => false,
+    remind: () => {},
+    start: async (event) => { started.push(event.title); return true },
+    readSettings: (userId) => store.get(userId) || null,
+    writeSettings: (settings, userId) => { if (userId) store.set(userId, settings) },
+    log: () => {},
+  })
+
+  // Signed out: setSettings does not persist anything.
+  assert.deepEqual(app.setSettings({ autoStart: true }), { remind: true, autoStart: false })
+  assert.equal(store.size, 0)
+
+  // User A turns autoStart on.
+  app.setSession({ userId: USER, accessToken: 'tok-a', expiresAt: clock + 60 * MIN })
+  assert.deepEqual(app.setSettings({ autoStart: true }), { remind: true, autoStart: true })
+  assert.deepEqual(store.get(USER), { remind: true, autoStart: true })
+
+  // User B signs in: MUST get default autoStart: false, never User A's autoStart: true.
+  app.setSession({ userId: OTHER, accessToken: 'tok-b', expiresAt: clock + 60 * MIN })
+  assert.deepEqual(app.getSettings(), { remind: true, autoStart: false })
+  assert.equal(started.length, 0)
+
+  // Switching back to User A restores User A's setting.
+  app.setSession({ userId: USER, accessToken: 'tok-a2', expiresAt: clock + 60 * MIN })
+  assert.deepEqual(app.getSettings(), { remind: true, autoStart: true })
+})

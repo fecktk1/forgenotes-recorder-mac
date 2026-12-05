@@ -3,19 +3,14 @@
 <plist version="1.0">
 <dict>
   <!-- Applied to the Electron helper processes (Renderer, GPU, Plugin, and the plain
-       Helper that runs Chromium's audio service). The renderer runs V8 and calls
-       getUserMedia; the audio service is the process that opens the microphone and, on
-       macOS 14.2 and later, the Core Audio tap for call audio. Both need the same grants
-       as the main bundle. Deliberately NOT including com.apple.security.inherit:
-       that is an App Sandbox key, and this is a Developer ID build with Hardened Runtime
-       but no sandbox. Including it makes codesign fail. -->
+       Helper that runs Chromium's audio service). The renderer runs V8/WASM with MAP_JIT
+       (allow-jit suffices in Electron 43; unsigned-executable-memory, library-validation
+       bypass, and dyld env vars are deliberately omitted and checked by
+       scripts/verify-macos-build.sh). The audio service opens the microphone and, on
+       macOS 14.2 and later, the Core Audio tap for call audio. Deliberately NOT including
+       com.apple.security.inherit: that is an App Sandbox key, and this is a Developer ID
+       build with Hardened Runtime but no sandbox. Including it makes codesign fail. -->
   <key>com.apple.security.cs.allow-jit</key>
-  <true/>
-  <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
-  <true/>
-  <key>com.apple.security.cs.disable-library-validation</key>
-  <true/>
-  <key>com.apple.security.cs.allow-dyld-environment-variables</key>
   <true/>
   <key>com.apple.security.device.audio-input</key>
   <true/>

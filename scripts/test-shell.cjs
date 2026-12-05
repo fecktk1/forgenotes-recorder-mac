@@ -191,9 +191,10 @@ app.whenReady().then(async () => {
   await until('the bar to go', () => !shell.windows().bar || !shell.windows().bar.isVisible())
   await until('the popover to return to ready', () => shown(popover, 'ready'))
   await until('the saved recording in the popover', async () => /Shell test meeting/.test(await text(popover, 'recent')))
-  const saved = fs.readdirSync(path.join(userData, 'recordings'))
+  const recRoot = () => (typeof global.__forgenotesRecDir === 'function' && global.__forgenotesRecDir()) || path.join(userData, 'recordings')
+  const saved = fs.readdirSync(recRoot())
   assert.equal(saved.length, 1)
-  assert.equal(JSON.parse(fs.readFileSync(path.join(userData, 'recordings', saved[0], 'meta.json'), 'utf8')).state, 'saved')
+  assert.equal(JSON.parse(fs.readFileSync(path.join(recRoot(), saved[0], 'meta.json'), 'utf8')).state, 'saved')
   step('stop from the popover saves the recording; the bar goes and the popover lists it')
 
   // ---- an Online call: mute from the popover, the bar, the menus and the shortcut
@@ -417,9 +418,9 @@ app.whenReady().then(async () => {
   await run(popover, `window.surface.command({ type: 'stop' }); true`)
   await until('the call recording to stop', () => shell.state().recording === false)
   await until('the shortcut to be let go', () => shell.muteKey() === null)
-  const callId = fs.readdirSync(path.join(userData, 'recordings')).find((id) => id !== saved[0])
-  await until('the call recording to be saved', () => JSON.parse(fs.readFileSync(path.join(userData, 'recordings', callId, 'meta.json'), 'utf8')).state === 'saved')
-  const callSpans = JSON.parse(fs.readFileSync(path.join(userData, 'recordings', callId, 'meta.json'), 'utf8')).micMutedSpans
+  const callId = fs.readdirSync(recRoot()).find((id) => id !== saved[0])
+  await until('the call recording to be saved', () => JSON.parse(fs.readFileSync(path.join(recRoot(), callId, 'meta.json'), 'utf8')).state === 'saved')
+  const callSpans = JSON.parse(fs.readFileSync(path.join(recRoot(), callId, 'meta.json'), 'utf8')).micMutedSpans
   assert.equal(callSpans.length, 3, 'three muted stretches kept with the recording (bar and popover, shortcut, captions on)')
   for (const span of callSpans) assert.ok(span.end_ms > span.start_ms)
   await run(popover, `window.surface.command({ type: 'mode', mode: 'room' }); true`)
@@ -433,11 +434,26 @@ app.whenReady().then(async () => {
   await until('the note panel', () => shell.windows().note)
   const note = shell.windows().note
   if (note.webContents.isLoading()) await new Promise((resolve) => note.webContents.once('did-finish-load', resolve))
-  await until('the note panel to draw', async () => /Enter to save/.test(await text(note, 'foot')))
+  await until('the note panel to ask to sign in while signed out', async () => /Sign in to ForgeNotes/.test(await text(note, 'foot')))
   assert.equal(await run(note, 'typeof window.desktop'), 'undefined', 'the note panel has no bridge to recordings or the token')
   await until('the note panel to fit its page', () => fitted(note))
   const type = (value) => run(note, `(() => { const t = document.getElementById('text'); t.value = ${JSON.stringify(value)}; t.dispatchEvent(new Event('input', { bubbles: true })); return true })()`)
   const enter = (extra = '') => run(note, `document.getElementById('text').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true${extra} })); true`)
+  await type('Signed out attempt')
+  await enter()
+  await sleep(200)
+  assert.equal(shell.notes().length, 0, 'quick notes are not saved unscoped while signed out')
+
+  // Sign in (offline first so notes wait in the outbox for this account).
+  const USER = '11111111-2222-4333-8444-555555555555'
+  await run(main, `(() => {
+    window.__realFetchForNotes = window.fetch
+    window.fetch = async () => { throw new TypeError('offline') }
+    auth = { user_id: ${JSON.stringify(USER)}, access_token: 'test-access', refresh_token: 'test-refresh', expires_at: Date.now() + 3600000, email: '' }
+    window.desktop.noteAccount(auth.user_id)
+    return true
+  })()`)
+  await until('the note panel to draw for the signed-in account', async () => /Enter to save/.test(await text(note, 'foot')))
   await type('  Shell test note\nsecond line  ')
   await enter(', shiftKey: true')
   await sleep(200)
@@ -446,6 +462,7 @@ app.whenReady().then(async () => {
   await until('the note to be kept', () => shell.notes().length === 1)
   const kept = shell.notes()[0]
   assert.equal(kept.text, 'Shell test note\nsecond line')
+  assert.equal(kept.account, USER)
   assert.match(kept.ref, /^[a-f0-9]{32}$/)
   assert.equal(JSON.parse(fs.readFileSync(outboxFile, 'utf8'))[0].ref, kept.ref, 'the note is on disk')
   await until('the panel to empty', async () => (await run(note, `document.getElementById('text').value`)) === '')
@@ -453,7 +470,7 @@ app.whenReady().then(async () => {
   assert.equal(note.isVisible(), false, 'the panel is put away once the note is kept')
   step('a quick note is kept on this computer when Enter is pressed, and the panel goes')
 
-  // No account is signed in here, so the upload is refused: the note stays where it is.
+  // Offline: the note stays waiting in the outbox.
   await sleep(600)
   assert.equal(shell.notes().length, 1, 'a note that could not be uploaded is still kept')
   await until('the panel to say a note is waiting', async () => /1 note is/.test(await text(note, 'foot')))
@@ -483,17 +500,15 @@ app.whenReady().then(async () => {
   await type('')
   step('text written while a note is being kept is never cleared')
 
-  // Signed in, with the server answering: the recorder page uploads it under its ref.
-  const USER = '11111111-2222-4333-8444-555555555555'
+  // Back online, with the server answering: the recorder page uploads both under their refs.
   await run(main, `(() => {
     window.__noteCalls = []
-    const realFetch = window.fetch
+    const realFetch = window.__realFetchForNotes
     window.fetch = async (url, init) => {
       if (!String(url).includes('/rest/v1/rpc/forgenotes_note_capture')) return realFetch(url, init)
       window.__noteCalls.push({ url: String(url), body: JSON.parse(init.body), auth: init.headers.Authorization })
       return new Response(JSON.stringify({ note: { id: 'n1' }, existing: false }), { status: 200, headers: { 'Content-Type': 'application/json' } })
     }
-    auth = { user_id: ${JSON.stringify(USER)}, access_token: 'test-access', refresh_token: 'test-refresh', expires_at: Date.now() + 3600000, email: '' }
     window.desktop.noteAccount(auth.user_id)
     return true
   })()`)
@@ -540,8 +555,8 @@ app.whenReady().then(async () => {
   assert.equal(cleanNoteList('nope').length, 0)
   const opened = []
   shell.setOpener((url) => { opened.push(url) })
-  // The recorder page reports the latest notes; the popover lists three of them.
-  await run(main, `window.desktop.noteSnapshot([1, 2, 3, 4].map((n) => ({ id: 'aaaaaaaa-1111-4222-8333-44444444444' + n, title: 'Note ' + n, at: new Date().toISOString(), text: 'never leaves the page' }))); true`)
+  // The recorder page reports the latest notes for the signed-in account; the popover lists three of them.
+  await run(main, `window.desktop.noteAccount(${JSON.stringify(USER)}); window.desktop.noteSnapshot([1, 2, 3, 4].map((n) => ({ id: 'aaaaaaaa-1111-4222-8333-44444444444' + n, title: 'Note ' + n, at: new Date().toISOString(), text: 'never leaves the page' }))); true`)
   await until('the shell to hold the list', () => shell.recentNotes().length === 4)
   assert.equal(JSON.stringify(shell.recentNotes()).includes('never leaves'), false, 'only id, title and time are kept')
   await until('the popover to list them', async () => (await run(popover, `document.querySelectorAll('#notes button').length`)) === 3)

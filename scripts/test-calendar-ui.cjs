@@ -172,7 +172,7 @@ app.whenReady().then(async () => {
   // ---- recording by itself
   calendarEvents = [event('m2', 'Began a moment ago', -5 * 1000), event('d2', 'Declined and begun', -5 * 1000, { response: 'declined' })]
   assert.deepEqual(calendar.setSettings({ autoStart: true }), { remind: true, autoStart: true })
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(userData, 'calendar-reminders.json'), 'utf8')), { remind: true, autoStart: true })
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(userData, 'calendar-reminders.json'), 'utf8')), { version: 2, users: { [USER]: { remind: true, autoStart: true } } })
   assert.deepEqual(await run(main, `window.desktop.calendarSettings()`), { remind: true, autoStart: true }, 'Settings reads what main keeps')
   // "Start with my microphone muted" applies to a recording that starts by itself too.
   await run(main, `(() => { const box = document.getElementById('start-muted'); box.checked = true; box.dispatchEvent(new Event('change')); return true })()`)

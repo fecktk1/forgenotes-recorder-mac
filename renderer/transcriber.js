@@ -40,6 +40,8 @@ env.allowLocalModels = false
 env.backends.onnx.wasm.wasmPaths = new URL('../node_modules/@huggingface/transformers/dist/', import.meta.url).href
 
 const MODEL_ID = 'onnx-community/whisper-base.en'
+// Pinned to verified main commit SHA on Hugging Face Hub so model weights cannot silently change.
+const MODEL_REVISION = '51eefc0af78b103839eda9e7e4f4186acc6517fe'
 /// Transcribe whatever has buffered every this-many ms. If inference is still running when
 /// the tick fires, the buffer simply keeps growing and the next run takes a bigger bite —
 /// self-pacing on slower GPUs.
@@ -107,6 +109,7 @@ async function ensureModel() {
   if (!state.loading) {
     emit({ type: 'state', state: 'loading' })
     state.loading = pipeline('automatic-speech-recognition', MODEL_ID, {
+      revision: MODEL_REVISION,
       device: 'webgpu',
       progress_callback: (p) => {
         if (p.status === 'progress' && p.total) {

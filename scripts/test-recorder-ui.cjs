@@ -151,7 +151,8 @@ app.whenReady().then(async () => {
     const localId = await js('`rec_${rec.startedAt}`')
     await click('stop-btn')
     await until('recording to be saved', `!rec && /Saved on this device/.test(document.getElementById('status').textContent)`)
-    const saved = JSON.parse(fs.readFileSync(path.join(userData, 'recordings', localId, 'meta.json'), 'utf8'))
+    const recRoot = (typeof global.__forgenotesRecDir === 'function' && global.__forgenotesRecDir()) || path.join(userData, 'recordings')
+    const saved = JSON.parse(fs.readFileSync(path.join(recRoot, localId, 'meta.json'), 'utf8'))
     assert.equal(saved.state, 'saved')
     return saved
   }
@@ -515,7 +516,8 @@ app.whenReady().then(async () => {
   delete process.env.FORGENOTES_TEST_QUIT_ANSWER
   assert.equal(quitRequested, true, 'Stop and Quit quits')
   assert.equal(window.isDestroyed(), true)
-  const quitSaved = JSON.parse(fs.readFileSync(path.join(userData, 'recordings', quitId, 'meta.json'), 'utf8'))
+  const quitRoot = (typeof global.__forgenotesRecDir === 'function' && global.__forgenotesRecDir()) || path.join(userData, 'recordings')
+  const quitSaved = JSON.parse(fs.readFileSync(path.join(quitRoot, quitId, 'meta.json'), 'utf8'))
   assert.equal(quitSaved.state, 'saved', 'the recording was finished before quitting, not left as checkpoints')
   assert.equal(quitSaved.stopReason, 'quit')
   assert.ok(quitSaved.segments.length >= 1)

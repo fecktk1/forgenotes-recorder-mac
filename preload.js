@@ -61,6 +61,9 @@ contextBridge.exposeInMainWorld('desktop', {
   secureGet: () => ipcRenderer.invoke('secure:get'),
   secureSet: (token) => ipcRenderer.invoke('secure:set', token),
   secureClear: () => ipcRenderer.invoke('secure:clear'),
+  // Scopes local recording storage per authenticated user (or ephemeral local-only session).
+  setAuthUser: (userId) => ipcRenderer.invoke('auth:set-user', userId),
+  enterLocalMode: () => ipcRenderer.invoke('auth:enter-local-mode'),
 
   openExternal: (url) => ipcRenderer.invoke('open:external', url),
 
@@ -122,7 +125,6 @@ contextBridge.exposeInMainWorld('desktop', {
   quitNow: () => ipcRenderer.invoke('app:quit'),
 
   // Local recording fallback / offline queue. Blobs cross IPC as ArrayBuffers.
-  saveRecording: (localId, meta, segments) => ipcRenderer.invoke('rec:save', { localId, meta, segments }),
   checkpoint: (localId, meta, segment) => ipcRenderer.invoke('rec:checkpoint', { localId, meta, segment }),
   // details: { endedAt (ISO), stopReason }.
   finishRecording: (localId, details) => ipcRenderer.invoke('rec:finish', { localId, details }),
@@ -133,6 +135,5 @@ contextBridge.exposeInMainWorld('desktop', {
   playback: (localId) => ipcRenderer.invoke('rec:playback', localId),
   openRecordingFolder: (localId) => ipcRenderer.invoke('rec:folder', localId),
   listPending: () => ipcRenderer.invoke('rec:list'),
-  readRecording: (localId) => ipcRenderer.invoke('rec:read', localId),
   deleteRecording: (localId) => ipcRenderer.invoke('rec:delete', localId),
 })

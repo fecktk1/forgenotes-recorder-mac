@@ -152,7 +152,7 @@ app
     assert.ok(stoppedAt - askedAt >= 28000 && stoppedAt - askedAt <= 36000, `stopped ${stoppedAt - askedAt} ms after asking`)
 
     // What was saved, and what an upload would send.
-    const recordings = path.join(userData, 'recordings')
+    const recordings = (typeof global.__forgenotesRecDir === 'function' && global.__forgenotesRecDir()) || path.join(userData, 'recordings')
     const meta = await until('the saved recording', () => {
       const [dir] = fs.existsSync(recordings) ? fs.readdirSync(recordings) : []
       if (!dir) return null

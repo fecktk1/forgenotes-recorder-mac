@@ -35,7 +35,7 @@ function createCalendarReminders(deps) {
   const clearTimer = deps.clearTimer || clearTimeout
   const log = deps.log || (() => {})
 
-  let settings = schedule.normalizeSettings(safe(deps.readSettings))
+  let settings = schedule.normalizeSettings(null)
   let session = null // { userId, accessToken, expiresAt }
   let events = []
   let handled = {}
@@ -58,7 +58,9 @@ function createCalendarReminders(deps) {
     const was = session && session.userId
     session = valid ? { userId: next.userId, accessToken: next.accessToken, expiresAt: Number(next.expiresAt) || 0 } : null
     if (!session || session.userId !== was) {
-      // Signed out, or someone else signed in: nothing of the last account is kept.
+      // Signed out, or someone else signed in: nothing of the last account (including
+      // autoStart or remind preferences) is kept.
+      settings = session ? schedule.normalizeSettings(safe(() => deps.readSettings && deps.readSettings(session.userId))) : schedule.normalizeSettings(null)
       events = []
       handled = {}
       fetchedAt = 0
@@ -193,9 +195,10 @@ function createCalendarReminders(deps) {
   }
 
   function setSettings(patch) {
+    if (!session) return getSettings()
     const before = settings
     settings = schedule.normalizeSettings({ ...settings, ...(patch || {}) })
-    try { deps.writeSettings(settings) } catch (e) { log(`calendar: settings not saved (${(e && e.message) || e})`) }
+    try { deps.writeSettings(settings, session.userId) } catch (e) { log(`calendar: settings not saved (${(e && e.message) || e})`) }
     if (!settings.remind) { events = []; fetchedAt = 0; cancel(); return getSettings() }
     if (!before.remind && session) scheduleFetch(0)
     tick()

@@ -18,17 +18,81 @@
 // out), and raises the "Still there?" question outside the window.
 const { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell: desktop, safeStorage, session, powerMonitor, Notification, desktopCapturer, systemPreferences } = require('electron')
 const { autoUpdater } = require('electron-updater')
+const crypto = require('node:crypto')
 const path = require('node:path')
 const fs = require('node:fs/promises')
 const systemAudio = require('./renderer/system-audio.js')
+const { createTokenStore } = require('./token-store')
+const {
+  isAppPage,
+  configCandidates,
+  isPermissionAllowed,
+  normalizeUserId,
+  recordingScopeDir,
+  readScopedCalendarSettings,
+  writeScopedCalendarSettings,
+} = require('./main-security')
 const { createShell, windowChrome, glassQuery, HAS_GLASS } = require('./shell')
 const { createSsoManager, isSsoCallbackUrl } = require('./sso-auth')
 
 const USER_DATA = () => app.getPath('userData')
 const AUTH_FILE = () => path.join(USER_DATA(), 'auth.bin')
 const REC_DIR = () => path.join(USER_DATA(), 'recordings')
+const APP_PAGE = path.join(__dirname, 'renderer', 'index.html')
 
 let mainWindow = null
+
+// ---------- shell hardening ----------
+// The only page the main window shows is renderer/index.html. Navigation or new windows
+// away from it are refused, webviews are disallowed, and IPC is answered only for that
+// page's top frame.
+app.on('web-contents-created', (_event, contents) => {
+  contents.on('will-navigate', (event, url) => {
+    if (mainWindow && !mainWindow.isDestroyed() && contents === mainWindow.webContents && isAppPage(url, APP_PAGE)) return
+    event.preventDefault()
+    console.warn(`[forgenotes] blocked navigation to ${url}`)
+  })
+  contents.on('will-attach-webview', (event) => event.preventDefault())
+  contents.setWindowOpenHandler(({ url }) => {
+    // External links go through open:external (http/https only); the app never opens popups.
+    console.warn(`[forgenotes] blocked new window for ${url}`)
+    return { action: 'deny' }
+  })
+})
+
+function handle(channel, listener) {
+  ipcMain.handle(channel, (event, ...args) => {
+    const frame = event.senderFrame
+    if (!isRecorderFrame(frame)) {
+      console.warn(`[forgenotes] refused IPC ${channel} from ${frame ? frame.url : 'a destroyed frame'}`)
+      throw new Error('ipc_sender_rejected')
+    }
+    return listener(event, ...args)
+  })
+}
+
+function installPermissionHandlers() {
+  const isTrusted = (webContents, details) => {
+    if (!webContents || !mainWindow || mainWindow.isDestroyed() || webContents !== mainWindow.webContents) return false
+    if (!isAppPage(webContents.getURL(), APP_PAGE)) return false
+    if (details && details.requestingUrl && !isAppPage(details.requestingUrl, APP_PAGE)) return false
+    return true
+  }
+  session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
+    const allowed = isPermissionAllowed({
+      permission,
+      mediaTypes: details && details.mediaTypes,
+      isTrustedOrigin: isTrusted(webContents, details),
+    })
+    if (!allowed) console.warn(`[forgenotes] denied permission request: ${permission}`)
+    callback(allowed)
+  })
+  session.defaultSession.setPermissionCheckHandler((webContents, permission, _requestingOrigin, details) => isPermissionAllowed({
+    permission,
+    mediaType: details && details.mediaType,
+    isTrustedOrigin: isTrusted(webContents, details),
+  }))
+}
 
 // ---------- system audio (call audio) ----------
 // Development only: FORGENOTES_FAKE_MACOS_VERSION=13.6 npm start shows what an older Mac
@@ -44,9 +108,9 @@ const NATIVE_SYSTEM_AUDIO = systemAudio.nativeSupported({ platform: process.plat
 if (NATIVE_SYSTEM_AUDIO) app.commandLine.appendSwitch('enable-features', 'MacCatapRestartAudioProcessOnTimeout')
 
 function isRecorderFrame(frame) {
-  if (!frame || !mainWindow || mainWindow.isDestroyed()) return false
+  if (!frame || frame.parent || !mainWindow || mainWindow.isDestroyed()) return false
   const own = mainWindow.webContents.mainFrame
-  return frame.processId === own.processId && frame.routingId === own.routingId
+  return frame.processId === own.processId && frame.routingId === own.routingId && isAppPage(frame.url, APP_PAGE)
 }
 
 function installSystemAudioHandler() {
@@ -135,10 +199,11 @@ function answerScreenVideo(trustedFrame, callback) {
 }
 
 async function loadConfig() {
-  // A real user config (userData for packaged installs, repo config.json for dev) wins.
-  // If it EXISTS but is malformed, surface that loudly instead of silently falling back to
-  // the example — otherwise a typo (e.g. an unquoted anon key) just looks like "key not set".
-  for (const file of [path.join(USER_DATA(), 'config.json'), path.join(__dirname, 'config.json')]) {
+  // Packaged builds trust only the signed config.json shipped inside the bundle so a local
+  // writer cannot redirect auth or uploads via userData/config.json. Unpackaged dev/test runs
+  // still allow userData/config.json ahead of the repo config.json.
+  // If a config file EXISTS but is malformed, surface that loudly instead of falling back.
+  for (const file of configCandidates({ isPackaged: app.isPackaged, userDataDir: USER_DATA(), appDir: __dirname })) {
     let raw
     try {
       raw = await fs.readFile(file, 'utf8')
@@ -196,7 +261,7 @@ function rememberWindowSize(window, opening) {
       if (window.isDestroyed() || window.isMinimized() || window.isMaximized() || window.isFullScreen()) return
       const [width, height] = window.getContentSize()
       try {
-        require('node:fs').writeFileSync(windowStateFile(), JSON.stringify({ width, height }))
+        require('node:fs').writeFileSync(windowStateFile(), JSON.stringify({ width, height }), { mode: 0o600 })
       } catch {
         // not worth interrupting anyone: the default size is used next time
       }
@@ -291,8 +356,7 @@ function quitNow() {
   app.quit()
 }
 
-ipcMain.handle('app:quit', (event) => {
-  if (!isRecorderFrame(event.senderFrame)) return false
+handle('app:quit', () => {
   quitNow()
   return true
 })
@@ -300,7 +364,7 @@ ipcMain.handle('app:quit', (event) => {
 // ---------- IPC: config ----------
 // Where notes are read on the web, as the config says (the shell opens a note there).
 let notesHost = ''
-ipcMain.handle('config:get', async () => {
+handle('config:get', async () => {
   const cfg = await loadConfig()
   notesHost = cfg.forgenotesHost || ''
   return {
@@ -313,7 +377,7 @@ ipcMain.handle('config:get', async () => {
 })
 
 // ---------- IPC: system audio ----------
-ipcMain.handle('system-audio:info', async () => ({
+handle('system-audio:info', async () => ({
   platform: process.platform,
   systemVersion: SYSTEM_VERSION,
   nativeSupported: NATIVE_SYSTEM_AUDIO,
@@ -322,7 +386,7 @@ ipcMain.handle('system-audio:info', async () => ({
 
 // Opens the pane where macOS lists the apps allowed to record system audio. A fixed
 // address: the renderer cannot make main open anything else through this call.
-ipcMain.handle('system-audio:open-settings', async () => {
+handle('system-audio:open-settings', async () => {
   try {
     await desktop.openExternal('x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AudioCapture')
     return true
@@ -336,7 +400,7 @@ ipcMain.handle('system-audio:open-settings', async () => {
 // default. The page's CSP only lets the renderer connect to https:, so it cannot fetch the
 // file itself; main reads it (this also works from inside app.asar). null = no list, and
 // the renderer then reports that the announcement could not be played.
-ipcMain.handle('announce:voices', async () => {
+handle('announce:voices', async () => {
   try {
     return JSON.parse(await fs.readFile(path.join(__dirname, 'renderer', 'announce', 'voices.json'), 'utf8'))
   } catch (e) {
@@ -346,34 +410,31 @@ ipcMain.handle('announce:voices', async () => {
 })
 
 // ---------- IPC: encrypted token storage ----------
-ipcMain.handle('secure:get', async () => {
+// Encrypted on disk when safeStorage can encrypt; otherwise memory-only for this run
+// (never plaintext on disk). See token-store.js.
+let tokenStore = null
+const tokens = () =>
+  tokenStore ||
+  (tokenStore = createTokenStore({
+    file: AUTH_FILE(),
+    safeStorage,
+    log: (line) => {
+      console.warn(`[forgenotes] ${line}`)
+      void appendLog(line)
+    },
+  }))
+
+handle('secure:get', async () => {
   try {
-    const buf = await fs.readFile(AUTH_FILE())
-    if (!safeStorage.isEncryptionAvailable()) return buf.toString('utf8')
-    return safeStorage.decryptString(buf)
+    return await tokens().get()
   } catch {
     return null
   }
 })
 
-ipcMain.handle('secure:set', async (_e, token) => {
-  if (!token) return false
-  const data = safeStorage.isEncryptionAvailable()
-    ? safeStorage.encryptString(String(token))
-    : Buffer.from(String(token), 'utf8')
-  await fs.mkdir(USER_DATA(), { recursive: true })
-  await fs.writeFile(AUTH_FILE(), data)
-  return true
-})
+handle('secure:set', async (_e, token) => tokens().set(token))
 
-ipcMain.handle('secure:clear', async () => {
-  try {
-    await fs.unlink(AUTH_FILE())
-  } catch {
-    // already gone
-  }
-  return true
-})
+handle('secure:clear', async () => tokens().clear())
 
 // ---------- IPC: this install's device id ----------
 // Sent with each recording's real start so ForgeNotes can tell two installs recording at the
@@ -391,10 +452,10 @@ const deviceIds = () =>
     },
   }))
 
-ipcMain.handle('device:id', async () => deviceIds().get())
+handle('device:id', async () => deviceIds().get())
 
 // ---------- IPC: external links ----------
-ipcMain.handle('open:external', async (_e, url) => {
+handle('open:external', async (_e, url) => {
   if (typeof url === 'string' && /^https?:\/\//i.test(url)) await desktop.openExternal(url)
   return true
 })
@@ -403,7 +464,7 @@ ipcMain.handle('open:external', async (_e, url) => {
 // { access, sources }: access is macOS Screen Recording permission ('granted', 'denied',
 // 'not-determined', 'restricted'); sources are listed only once it is granted. Asking for them
 // while it is undecided is what makes macOS ask (and list this app in System Settings).
-ipcMain.handle('screen:sources', async () => {
+handle('screen:sources', async () => {
   const access = screenAccess()
   if (access !== 'granted') {
     if (access === 'not-determined') {
@@ -420,12 +481,12 @@ ipcMain.handle('screen:sources', async () => {
       .map((s) => ({ id: s.id, name: s.name, thumbnail: s.thumbnail.toDataURL() })),
   }
 })
-ipcMain.handle('screen:grant', async () => lastScreenGrant)
-ipcMain.handle('screen:choose', async (_e, id) => {
+handle('screen:grant', async () => lastScreenGrant)
+handle('screen:choose', async (_e, id) => {
   chosenSource = typeof id === 'string' && /^(window|screen):[\w:-]{1,80}$/.test(id) ? { id, at: Date.now() } : null
   return Boolean(chosenSource)
 })
-ipcMain.handle('screen:open-settings', async () => {
+handle('screen:open-settings', async () => {
   try {
     await desktop.openExternal('x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_ScreenCapture')
     return true
@@ -436,7 +497,7 @@ ipcMain.handle('screen:open-settings', async () => {
 
 // Free disk space on the recordings volume (preflight). statfs is Node 18.15+/Electron;
 // returns null if unavailable so the renderer degrades gracefully (recording still works).
-ipcMain.handle('disk:free', async () => {
+handle('disk:free', async () => {
   try {
     if (typeof fs.statfs !== 'function') return null
     const s = await fs.statfs(USER_DATA())
@@ -455,20 +516,21 @@ const LOG_MAX_BYTES = 512 * 1024
 async function appendLog(line) {
   try {
     const file = LOG_FILE()
+    await fs.mkdir(USER_DATA(), { recursive: true, mode: 0o700 })
     try {
       const stat = await fs.stat(file)
       if (stat.size > LOG_MAX_BYTES) await fs.rename(file, `${file}.1`) // keep one rotation
     } catch {
       // no log yet
     }
-    await fs.appendFile(file, `${new Date().toISOString()} ${String(line ?? '')}\n`, 'utf8')
+    await fs.appendFile(file, `${new Date().toISOString()} ${String(line ?? '')}\n`, { encoding: 'utf8', mode: 0o600 })
   } catch {
     // diagnostics only — never fail the caller
   }
   return true
 }
 
-ipcMain.handle('log:append', async (_e, line) => appendLog(line))
+handle('log:append', async (_e, line) => appendLog(line))
 
 // ---------- auto-update ----------
 // Updates download quietly in the background and are applied the next time the user
@@ -518,22 +580,62 @@ function initAutoUpdate() {
 }
 
 // The renderer loads after the first events may already have fired, so let it ask.
-ipcMain.handle('update:state', async () => updateState)
+handle('update:state', async () => updateState)
 
 // ---------- IPC: local recording fallback / offline queue ----------
+// Recordings are isolated per authenticated user under userData/recordings/users/<userId>/,
+// or under an ephemeral local-only folder when the person chooses "Record without signing in".
+// Signed-out / MFA-pending state exposes no recordings, and legacy unscoped folders directly
+// under userData/recordings/ are never surfaced to any user.
 const { recordingStore } = require('./recording-store')
-const store = () => recordingStore(REC_DIR())
-let recordings
-const localStore = () => recordings || (recordings = store())
-ipcMain.handle('rec:checkpoint', (_e, { localId, meta, segment }) => localStore().checkpoint(localId, meta, segment))
+let activeRecScope = null // null | { kind: 'user', userId } | { kind: 'local', sessionId }
+let recordings = null
+let recordingsDir = null
+
+function currentRecDir() {
+  return recordingScopeDir(REC_DIR(), activeRecScope)
+}
+
+function localStore() {
+  const dir = currentRecDir()
+  if (!recordings || recordingsDir !== dir) {
+    recordingsDir = dir
+    recordings = recordingStore(dir)
+  }
+  return recordings
+}
+
+handle('auth:set-user', (_e, userId) => {
+  if (userId == null || userId === '') {
+    activeRecScope = null
+    recordings = null
+    recordingsDir = null
+    return true
+  }
+  const normalized = normalizeUserId(userId)
+  if (!normalized) throw new Error('invalid_user_id')
+  activeRecScope = { kind: 'user', userId: normalized }
+  recordings = null
+  recordingsDir = null
+  return true
+})
+
+handle('auth:enter-local-mode', () => {
+  activeRecScope = { kind: 'local', sessionId: `anon_${crypto.randomUUID()}` }
+  recordings = null
+  recordingsDir = null
+  return true
+})
+
+handle('rec:checkpoint', (_e, { localId, meta, segment }) => localStore().checkpoint(localId, meta, segment))
 // details: { endedAt, stopReason, micMutedSpans }, filtered by recording-store's finishDetails.
-ipcMain.handle('rec:finish', (_e, { localId, details } = {}) => localStore().finish(localId, details))
+handle('rec:finish', (_e, { localId, details } = {}) => localStore().finish(localId, details))
 // The stretches in which the microphone was muted, kept as soon as they change (mic-mute.js).
-ipcMain.handle('rec:mute-spans', (_e, { localId, spans } = {}) => localStore().setMutedSpans(localId, spans))
-ipcMain.handle('rec:uploaded', (_e, { localId, sessionId }) => localStore().update(localId, { state: 'uploaded', sessionId }))
-ipcMain.handle('rec:segment', (_e, { localId, segment }) => localStore().readSegment(localId, segment))
-ipcMain.handle('rec:playback', (_e, localId) => localStore().playback(localId))
-ipcMain.handle('rec:folder', async (_e, localId) => {
+handle('rec:mute-spans', (_e, { localId, spans } = {}) => localStore().setMutedSpans(localId, spans))
+handle('rec:uploaded', (_e, { localId, sessionId }) => localStore().update(localId, { state: 'uploaded', sessionId }))
+handle('rec:segment', (_e, { localId, segment }) => localStore().readSegment(localId, segment))
+handle('rec:playback', (_e, localId) => localStore().playback(localId))
+handle('rec:folder', async (_e, localId) => {
   const dir = localStore().directory(localId)
   if (!(await fs.stat(dir)).isDirectory()) throw new Error('recording_folder_missing')
   const error = await desktop.openPath(dir)
@@ -545,32 +647,20 @@ function safeId(id) {
   return id
 }
 
-ipcMain.handle('rec:save', async (_e, { localId, meta, segments }) => {
-  const id = safeId(localId)
-  if (!id) throw new Error('invalid_local_id')
-  const dir = path.join(REC_DIR(), id)
-  await fs.mkdir(dir, { recursive: true })
-  await fs.writeFile(path.join(dir, 'meta.json'), JSON.stringify(meta ?? {}, null, 2), 'utf8')
-  for (const s of segments || []) {
-    if (!s || !s.track || s.data == null) continue
-    const name = `${safeId(s.track)}-${String(s.seq ?? 0).padStart(4, '0')}.webm`
-    await fs.writeFile(path.join(dir, name), Buffer.from(s.data))
-  }
-  return true
-})
-
-ipcMain.handle('rec:list', async () => {
+handle('rec:list', async () => {
+  if (!activeRecScope) return []
+  const dir = currentRecDir()
   const out = []
   let entries = []
   try {
-    entries = await fs.readdir(REC_DIR(), { withFileTypes: true })
+    entries = await fs.readdir(dir, { withFileTypes: true })
   } catch {
     return out
   }
   for (const ent of entries) {
     if (!ent.isDirectory()) continue
     try {
-      const meta = JSON.parse(await fs.readFile(path.join(REC_DIR(), ent.name, 'meta.json'), 'utf8'))
+      const meta = JSON.parse(await fs.readFile(path.join(dir, ent.name, 'meta.json'), 'utf8'))
       out.push({ localId: ent.name, meta })
     } catch {
       out.push({ localId: ent.name, meta: { title: 'Unreadable recording', state: 'damaged' } })
@@ -580,24 +670,7 @@ ipcMain.handle('rec:list', async () => {
   return out
 })
 
-ipcMain.handle('rec:read', async (_e, localId) => {
-  const id = safeId(localId)
-  const dir = path.join(REC_DIR(), id)
-  const meta = JSON.parse(await fs.readFile(path.join(dir, 'meta.json'), 'utf8'))
-  const segments = []
-  for (const seg of meta.segments || []) {
-    try {
-      const name = `${safeId(seg.track)}-${String(seg.seq ?? 0).padStart(4, '0')}.webm`
-      const buf = await fs.readFile(path.join(dir, name))
-      segments.push({ track: seg.track, seq: seg.seq ?? 0, data: buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) })
-    } catch {
-      throw new Error('Recording is incomplete: a saved audio segment is missing.')
-    }
-  }
-  return { meta, segments }
-})
-
-ipcMain.handle('rec:delete', async (_e, localId) => {
+handle('rec:delete', async (_e, localId) => {
   const id = safeId(localId)
   if (!id) return false
   const target = localStore().directory(id)
@@ -641,7 +714,7 @@ function clearSilenceAttention() {
   dockBounce = null
 }
 
-ipcMain.handle('silence:ask', async (_e, { body } = {}) => {
+handle('silence:ask', async (_e, { body } = {}) => {
   clearSilenceAttention()
   const text = typeof body === 'string' ? body.slice(0, 240) : ''
   try {
@@ -670,7 +743,7 @@ ipcMain.handle('silence:ask', async (_e, { body } = {}) => {
   return true
 })
 
-ipcMain.handle('silence:clear', async () => {
+handle('silence:clear', async () => {
   clearSilenceAttention()
   return true
 })
@@ -690,30 +763,12 @@ const sso = createSsoManager({
   },
   log: appendLog,
 })
-ipcMain.handle('sso:available', (event) => {
-  if (!isRecorderFrame(event.senderFrame)) return { available: false }
-  return sso.checkAvailable()
-})
-ipcMain.handle('sso:domain-policy', (event, email) => {
-  if (!isRecorderFrame(event.senderFrame)) return { policy: 'none' }
-  return sso.checkDomainPolicy(email)
-})
-ipcMain.handle('sso:start', (event, email) => {
-  if (!isRecorderFrame(event.senderFrame)) throw new Error('ipc_sender_rejected')
-  return sso.start(email)
-})
-ipcMain.handle('sso:cancel', (event) => {
-  if (!isRecorderFrame(event.senderFrame)) throw new Error('ipc_sender_rejected')
-  return sso.cancel()
-})
-ipcMain.handle('oauth:providers', (event) => {
-  if (!isRecorderFrame(event.senderFrame)) return { google: false, apple: false }
-  return sso.checkOAuthProviders()
-})
-ipcMain.handle('oauth:start', (event, provider) => {
-  if (!isRecorderFrame(event.senderFrame)) throw new Error('ipc_sender_rejected')
-  return sso.startOAuth(provider)
-})
+handle('sso:available', () => sso.checkAvailable())
+handle('sso:domain-policy', (_event, email) => sso.checkDomainPolicy(email))
+handle('sso:start', (_event, email) => sso.start(email))
+handle('sso:cancel', () => sso.cancel())
+handle('oauth:providers', () => sso.checkOAuthProviders())
+handle('oauth:start', (_event, provider) => sso.startOAuth(provider))
 
 // Menu bar icon and popover, the floating bar, the menus and Check for Updates (shell.js).
 const shell = createShell({
@@ -728,12 +783,12 @@ const shell = createShell({
     // `fs` in this file is the promise API; this small write is done in one go.
     const sync = require('node:fs')
     const folder = path.join(require('node:os').homedir(), 'Library', 'Group Containers', WIDGET_GROUP)
-    sync.mkdirSync(folder, { recursive: true })
+    sync.mkdirSync(folder, { recursive: true, mode: 0o700 })
     const file = path.join(folder, 'notes-widget.json')
-    sync.writeFileSync(`${file}.tmp`, JSON.stringify(snapshot))
+    sync.writeFileSync(`${file}.tmp`, JSON.stringify(snapshot), { mode: 0o600 })
     sync.renameSync(`${file}.tmp`, file)
   },
-  handle: (channel, listener) => ipcMain.handle(channel, listener),
+  handle: (channel, listener) => handle(channel, listener),
   getUpdater: () => autoUpdater,
   log: appendLog,
   // The next meetings on the calendar, with Record beside each (calendar-reminders.js below).
@@ -841,19 +896,25 @@ async function startMeetingByItself(event) {
   return ok
 }
 
-function readCalendarSettings() {
+function readCalendarSettings(userId) {
   try {
-    return JSON.parse(require('node:fs').readFileSync(CALENDAR_SETTINGS_FILE(), 'utf8'))
+    const parsed = JSON.parse(require('node:fs').readFileSync(CALENDAR_SETTINGS_FILE(), 'utf8'))
+    return readScopedCalendarSettings(parsed, userId)
   } catch {
-    return null // first run: reminders on, recording by itself off
+    return null // first run, or legacy unscoped file: reminders on, recording by itself off
   }
 }
 
-function writeCalendarSettings(settings) {
+function writeCalendarSettings(settings, userId) {
   const sync = require('node:fs')
-  sync.mkdirSync(USER_DATA(), { recursive: true })
-  sync.writeFileSync(`${CALENDAR_SETTINGS_FILE()}.tmp`, JSON.stringify(settings))
-  sync.renameSync(`${CALENDAR_SETTINGS_FILE()}.tmp`, CALENDAR_SETTINGS_FILE())
+  let existing = null
+  try { existing = JSON.parse(sync.readFileSync(CALENDAR_SETTINGS_FILE(), 'utf8')) } catch { existing = null }
+  const next = writeScopedCalendarSettings(existing, userId, settings)
+  if (!next) return
+  sync.mkdirSync(USER_DATA(), { recursive: true, mode: 0o700 })
+  const tmp = `${CALENDAR_SETTINGS_FILE()}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`
+  sync.writeFileSync(tmp, JSON.stringify(next), { mode: 0o600 })
+  sync.renameSync(tmp, CALENDAR_SETTINGS_FILE())
 }
 
 // Main asks the page for the current session (it renews the token if it has to) and waits
@@ -886,6 +947,7 @@ calendar = createCalendarReminders({
 if (!app.isPackaged) {
   global.__forgenotesCalendar = calendar
   global.__forgenotesSso = sso
+  global.__forgenotesRecDir = () => (activeRecScope ? currentRecDir() : null)
 }
 
 // The page's session: { userId, accessToken, expiresAt (ms) }, or null when signed out. The
@@ -902,9 +964,9 @@ ipcMain.on('calendar:session', (event, session) => {
 })
 
 // Settings: nothing to read them, { remind?, autoStart? } to change them.
-ipcMain.handle('calendar:settings', (event, patch) => {
-  if (!isRecorderFrame(event.senderFrame)) return null
+handle('calendar:settings', (_event, patch) => {
   if (!patch || typeof patch !== 'object') return calendar.getSettings()
+  if (!calendar.state().signedIn) return calendar.getSettings()
   const next = {}
   if (typeof patch.remind === 'boolean') next.remind = patch.remind
   if (typeof patch.autoStart === 'boolean') next.autoStart = patch.autoStart
@@ -914,6 +976,7 @@ ipcMain.handle('calendar:settings', (event, patch) => {
 // ---------- lifecycle ----------
 app.whenReady().then(() => {
   if (!shell.start()) return
+  installPermissionHandlers()
   installSystemAudioHandler()
   createWindow()
   initAutoUpdate()
