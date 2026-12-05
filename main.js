@@ -694,6 +694,10 @@ ipcMain.handle('sso:available', (event) => {
   if (!isRecorderFrame(event.senderFrame)) return { available: false }
   return sso.checkAvailable()
 })
+ipcMain.handle('sso:domain-policy', (event, email) => {
+  if (!isRecorderFrame(event.senderFrame)) return { policy: 'none' }
+  return sso.checkDomainPolicy(email)
+})
 ipcMain.handle('sso:start', (event, email) => {
   if (!isRecorderFrame(event.senderFrame)) throw new Error('ipc_sender_rejected')
   return sso.start(email)
@@ -701,6 +705,14 @@ ipcMain.handle('sso:start', (event, email) => {
 ipcMain.handle('sso:cancel', (event) => {
   if (!isRecorderFrame(event.senderFrame)) throw new Error('ipc_sender_rejected')
   return sso.cancel()
+})
+ipcMain.handle('oauth:providers', (event) => {
+  if (!isRecorderFrame(event.senderFrame)) return { google: false, apple: false }
+  return sso.checkOAuthProviders()
+})
+ipcMain.handle('oauth:start', (event, provider) => {
+  if (!isRecorderFrame(event.senderFrame)) throw new Error('ipc_sender_rejected')
+  return sso.startOAuth(provider)
 })
 
 // Menu bar icon and popover, the floating bar, the menus and Check for Updates (shell.js).
