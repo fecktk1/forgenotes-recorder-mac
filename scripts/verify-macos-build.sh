@@ -101,6 +101,43 @@ fi
 # entitlement on the app and every helper (see the script for why each matters).
 bash "$(dirname "${BASH_SOURCE[0]}")/verify-call-audio-bundle.sh" "$app_path"
 
+# Hardened Runtime security boundary: forbidden dyld injection, library-validation bypass,
+# and unsigned-executable-memory entitlements must never reappear in source plists or any
+# signed bundle (main app, helpers, or widget extension).
+forbidden_entitlements=(
+  "com.apple.security.cs.allow-dyld-environment-variables"
+  "com.apple.security.cs.disable-library-validation"
+  "com.apple.security.cs.allow-unsigned-executable-memory"
+)
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+for plist_file in "$repo_root/build/entitlements.mac.plist" "$repo_root/build/entitlements.mac.inherit.plist"; do
+  if [[ -f "$plist_file" ]]; then
+    for forbidden in "${forbidden_entitlements[@]}"; do
+      if grep -q "<key>${forbidden}</key>" "$plist_file"; then
+        echo "Forbidden entitlement ${forbidden} found in ${plist_file}." >&2
+        exit 1
+      fi
+    done
+  fi
+done
+
+bundles_to_check=("$app_path")
+while IFS= read -r -d '' helper; do
+  bundles_to_check+=("$helper")
+done < <(find "$app_path/Contents/Frameworks" -maxdepth 1 -type d -name '*Helper*.app' -print0)
+if [[ -d "$app_path/Contents/PlugIns/ForgeNotesWidget.appex" ]]; then
+  bundles_to_check+=("$app_path/Contents/PlugIns/ForgeNotesWidget.appex")
+fi
+for bundle in "${bundles_to_check[@]}"; do
+  bundle_entitlements="$(codesign -d --entitlements - --xml "$bundle" 2>/dev/null || true)"
+  for forbidden in "${forbidden_entitlements[@]}"; do
+    if [[ "$bundle_entitlements" == *"<key>${forbidden}</key>"* ]]; then
+      echo "Forbidden entitlement ${forbidden} found in signed bundle: $bundle" >&2
+      exit 1
+    fi
+  done
+done
+
 main_executable="$app_path/Contents/MacOS/ForgeNotes Recorder"
 main_archs="$(lipo -archs "$main_executable")"
 if [[ " $main_archs " != *" arm64 "* || " $main_archs " != *" x86_64 "* ]]; then

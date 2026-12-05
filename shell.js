@@ -22,6 +22,7 @@ const fs = require('node:fs')
 const os = require('node:os')
 const { app, BrowserWindow, Menu, Tray, dialog, globalShortcut, ipcMain, nativeImage, nativeTheme, screen, shell: desktop } = require('electron')
 const { createOutbox } = require('./notes-outbox')
+const { isSurfacePage } = require('./main-security')
 
 const IS_MAC = process.platform === 'darwin'
 const SURFACE_DIR = path.join(__dirname, 'renderer', 'surfaces')
@@ -238,7 +239,7 @@ function createShell(options) {
   const surfaces = () => [popover, bar, note].filter(alive)
   const isSurface = (event) => {
     const frame = event.senderFrame
-    return Boolean(frame) && !frame.parent && surfaces().some((w) => w.webContents === event.sender)
+    return Boolean(frame) && !frame.parent && isSurfacePage(frame.url, SURFACE_DIR) && surfaces().some((w) => w.webContents === event.sender)
   }
   // What the surfaces are shown: the recorder's state, how the quick note stands, and the
   // next meetings on the calendar where main has them (options.meetings; none otherwise).
@@ -246,7 +247,7 @@ function createShell(options) {
     if (typeof options.meetings !== 'function') return []
     try { return cleanMeetingList(options.meetings()) } catch { return [] }
   }
-  const shared = () => ({ ...state, muteKey: keyLabel(muteKey), muteShortcut: keyLabel(chosenMuteKey()), popoverMax: popoverMaxHeight(), notes: { waiting: notes().count(), key: keyLabel(noteKey), recent: recentNotes.slice(0, 3) }, meetings: state.signedIn ? meetings() : [] })
+  const shared = () => ({ ...state, muteKey: keyLabel(muteKey), muteShortcut: keyLabel(chosenMuteKey()), popoverMax: popoverMaxHeight(), notes: { waiting: notes().count(account), key: keyLabel(noteKey), recent: account ? recentNotes.slice(0, 3) : [], account: account || null }, meetings: state.signedIn ? meetings() : [] })
   function broadcast() {
     const next = shared()
     for (const w of surfaces()) w.webContents.send('surface:state', next)
@@ -258,7 +259,7 @@ function createShell(options) {
   let lastPublished = ''
   function publishNotes() {
     if (typeof options.writeNotesSnapshot !== 'function') return
-    const snapshot = { signedIn: Boolean(state.signedIn), key: keyLabel(noteKey), waiting: notes().count(), notes: state.signedIn ? recentNotes : [] }
+    const snapshot = { signedIn: Boolean(state.signedIn && account), key: keyLabel(noteKey), waiting: notes().count(account), notes: state.signedIn && account ? recentNotes : [] }
     const text = JSON.stringify(snapshot)
     if (text === lastPublished) return
     lastPublished = text
@@ -401,7 +402,7 @@ function createShell(options) {
     }
     noteChoice = choice
     try {
-      fs.writeFileSync(noteChoiceFile(), JSON.stringify({ shortcut: choice }))
+      fs.writeFileSync(noteChoiceFile(), JSON.stringify({ shortcut: choice }), { mode: 0o600 })
     } catch (e) {
       void log(`note: shortcut choice not saved (${(e && e.message) || e})`)
     }
@@ -479,7 +480,7 @@ function createShell(options) {
     if (!MUTE_CHOICES.includes(request.set)) return muteKeyStatus({ ok: false, reason: 'invalid' })
     muteChoice = request.set
     try {
-      fs.writeFileSync(muteChoiceFile(), JSON.stringify({ shortcut: muteChoice }))
+      fs.writeFileSync(muteChoiceFile(), JSON.stringify({ shortcut: muteChoice }), { mode: 0o600 })
     } catch (e) {
       void log(`mute: shortcut choice not saved (${(e && e.message) || e})`)
     }
@@ -493,7 +494,7 @@ function createShell(options) {
   // ---------------------------------------------------------------- notes: list and links
   ipcMain.on('shell:note-snapshot', (event, rows) => {
     if (!isRecorderFrame(event.senderFrame)) return
-    recentNotes = cleanNoteList(rows)
+    recentNotes = account ? cleanNoteList(rows) : []
     broadcast()
   })
 
@@ -564,7 +565,7 @@ function createShell(options) {
   // One note at a time, oldest first, to the recorder page, which holds the sign-in. A note
   // leaves the file only when the page says the server has it.
   function sendNotes() {
-    if (sending || quitting || !state.signedIn) return
+    if (sending || quitting || !state.signedIn || !account) return
     const w = mainWindow()
     const item = w && notes().next(account)
     if (!item) return
@@ -592,10 +593,20 @@ function createShell(options) {
     sendNotesLater(NOTE_RETRY_MS)
   })
 
-  // Who is signed in. A note written under one account is never uploaded to another.
+  // Who is signed in. A note written under one account is never uploaded to another, and
+  // switching or signing out clears cached note snapshots and waiting counts immediately.
   ipcMain.on('shell:note-account', (event, id) => {
     if (!isRecorderFrame(event.senderFrame)) return
-    account = typeof id === 'string' && /^[0-9a-f-]{36}$/i.test(id) ? id.toLowerCase() : null
+    const nextAccount = typeof id === 'string' && /^[0-9a-f-]{36}$/i.test(id) ? id.toLowerCase() : null
+    if (nextAccount !== account) {
+      if (sending) {
+        clearTimeout(sending.timer)
+        sending = null
+      }
+      recentNotes = []
+      account = nextAccount
+      broadcast()
+    }
     sendNotes()
   })
 

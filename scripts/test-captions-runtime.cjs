@@ -206,7 +206,7 @@ app.whenReady().then(async () => {
   const hasMute = await run(`Boolean(document.getElementById('mute-btn')) && !document.getElementById('mute-btn').classList.contains('hidden')`)
   console.log(`  ..  this build ${hasMute ? 'has' : 'has no'} Mute`)
 
-  const recordings = path.join(userData, 'recordings')
+  const recordings = () => (typeof global.__forgenotesRecDir === 'function' && global.__forgenotesRecDir()) || path.join(userData, 'recordings')
   let recordingId = null // the recording in hand, by its own id
   let withCall = false // and whether it records call audio
   async function start(title) {
@@ -220,7 +220,7 @@ app.whenReady().then(async () => {
     const id = recordingId
     await run(`document.getElementById('stop-btn').click(); true`)
     await until(`${title}: stopped`, () => run(`!rec && !document.body.classList.contains('is-recording')`), 30000)
-    const file = path.join(recordings, id, 'meta.json')
+    const file = path.join(recordings(), id, 'meta.json')
     await until(`${title}: saved`, () => JSON.parse(fs.readFileSync(file, 'utf8')).state === 'saved')
     return JSON.parse(fs.readFileSync(file, 'utf8'))
   }

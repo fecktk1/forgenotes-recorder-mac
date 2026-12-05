@@ -11,30 +11,59 @@
   const text = el('text')
   const foot = el('foot')
   const LIMIT = 20000
-  const DRAFT = 'fn.note.draft'
+  const DRAFT_PREFIX = 'fn.note.draft:'
   let state = null
+  let currentAccount = null
   let waiting = false // a note has been handed over and not yet answered
   let sent = '' // the text that was handed over
   let problem = ''
 
   const WHY = {
+    signed_out: 'Sign in to ForgeNotes before saving a quick note.',
     too_long: 'That is over 20,000 characters. Split it into two notes.',
     full: '500 notes are waiting to upload. Open ForgeNotes and sign in so they can go.',
     disk: 'The note could not be saved on this computer. Check that the disk is not full.',
   }
 
-  // What was typed and not yet kept survives the panel closing and the app restarting.
-  const remember = () => { try { if (text.value) localStorage.setItem(DRAFT, text.value); else localStorage.removeItem(DRAFT) } catch { /* the box still holds it */ } }
-  try { text.value = localStorage.getItem(DRAFT) || '' } catch { /* no stored draft */ }
+  // Legacy unscoped drafts are never loaded for any user (prevents cross-user draft leaks).
+  try { localStorage.removeItem('fn.note.draft') } catch { /* private storage */ }
+
+  const draftKey = (account) => (typeof account === 'string' && account ? `${DRAFT_PREFIX}${account}` : null)
+
+  // What was typed and not yet kept survives the panel closing and the app restarting,
+  // scoped strictly to the signed-in account.
+  const remember = () => {
+    const key = draftKey(currentAccount)
+    if (!key) return
+    try {
+      if (text.value) localStorage.setItem(key, text.value)
+      else localStorage.removeItem(key)
+    } catch { /* the box still holds it */ }
+  }
+
+  function switchAccount(nextAccount) {
+    const normalized = typeof nextAccount === 'string' && nextAccount ? nextAccount : null
+    if (normalized === currentAccount) return
+    currentAccount = normalized
+    problem = ''
+    waiting = false
+    text.readOnly = false
+    const key = draftKey(currentAccount)
+    if (!key) {
+      text.value = ''
+    } else {
+      try { text.value = localStorage.getItem(key) || '' } catch { text.value = '' }
+    }
+    grow()
+  }
 
   function renderFoot() {
     const count = (state && state.notes && state.notes.waiting) || 0
     let line = 'Enter to save. Shift+Enter for a new line.'
     if (problem) line = problem
     else if (text.value.length > LIMIT) line = WHY.too_long
-    else if (count && !(state && state.signedIn)) line = `${count === 1 ? '1 note is' : `${count} notes are`} on this computer. Sign in to ForgeNotes to upload ${count === 1 ? 'it' : 'them'}.`
+    else if (!currentAccount) line = 'Sign in to ForgeNotes to save quick notes.'
     else if (count) line = `${count === 1 ? '1 note is' : `${count} notes are`} waiting to upload.`
-    else if (state && !state.signedIn) line = 'Notes are kept on this computer until you sign in to ForgeNotes.'
     foot.textContent = line
     foot.classList.toggle('strong', Boolean(problem) || text.value.length > LIMIT)
   }
@@ -47,6 +76,12 @@
   const fit = () => api.size(Math.ceil(document.body.getBoundingClientRect().height))
 
   function keep() {
+    if (!currentAccount) {
+      problem = WHY.signed_out
+      renderFoot()
+      fit()
+      return
+    }
     if (waiting || !text.value.trim() || text.value.length > LIMIT) { renderFoot(); return }
     waiting = true
     problem = ''
@@ -84,7 +119,14 @@
   window.addEventListener('focus', () => { text.focus(); text.setSelectionRange(text.value.length, text.value.length); fit() })
 
   new ResizeObserver(fit).observe(document.body)
-  const draw = (next) => { if (next) state = next; renderFoot(); fit() }
+  const draw = (next) => {
+    if (next) {
+      state = next
+      switchAccount(next.notes && next.notes.account)
+    }
+    renderFoot()
+    fit()
+  }
   api.onState(draw)
   api.ready().then((next) => { draw(next); grow(); text.focus() })
 })()

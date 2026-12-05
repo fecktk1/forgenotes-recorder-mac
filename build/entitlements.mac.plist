@@ -3,15 +3,16 @@
 <plist version="1.0">
 <dict>
   <!-- Hardened Runtime is required for notarization, and it revokes capabilities that
-       Electron needs back explicitly. V8 compiles JavaScript at runtime, so without the
-       JIT entitlements the app is signed and notarized but crashes on launch. -->
+       Electron needs back explicitly. V8 compiles JavaScript and WebAssembly (including
+       ONNX Runtime WASM/WebGPU for live captions) using MAP_JIT on both arm64 and x86_64
+       in Electron 43, so allow-jit alone suffices.
+       Deliberately omitted (and asserted absent by scripts/verify-macos-build.sh):
+         - com.apple.security.cs.allow-dyld-environment-variables
+         - com.apple.security.cs.disable-library-validation
+         - com.apple.security.cs.allow-unsigned-executable-memory
+       This app ships no unsigned third-party native addons (onnxruntime-node and sharp are
+       excluded from build.files). -->
   <key>com.apple.security.cs.allow-jit</key>
-  <true/>
-  <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
-  <true/>
-  <key>com.apple.security.cs.disable-library-validation</key>
-  <true/>
-  <key>com.apple.security.cs.allow-dyld-environment-variables</key>
   <true/>
 
   <!-- Audio capture. This entitlement is what permits recording under Hardened Runtime;

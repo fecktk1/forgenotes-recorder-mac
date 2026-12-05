@@ -54,9 +54,9 @@ app.whenReady().then(async () => {
   if (win.webContents.isLoading()) await new Promise((r) => win.webContents.once('did-finish-load', r))
   const run = (js) => win.webContents.executeJavaScript(js, true)
   const visible = (id) => run(`!document.getElementById(${JSON.stringify(id)}).classList.contains('hidden')`)
-  const recordings = path.join(userData, 'recordings')
-  const newest = () => fs.readdirSync(recordings).sort().pop()
-  const readMeta = (dir) => JSON.parse(fs.readFileSync(path.join(recordings, dir, 'meta.json'), 'utf8'))
+  const recordings = () => (typeof global.__forgenotesRecDir === 'function' && global.__forgenotesRecDir()) || path.join(userData, 'recordings')
+  const newest = () => fs.readdirSync(recordings()).sort().pop()
+  const readMeta = (dir) => JSON.parse(fs.readFileSync(path.join(recordings(), dir, 'meta.json'), 'utf8'))
 
   await run(`localStorage.setItem('forgenotes_capture_profile', 'remote_dual_track'); localStorage.setItem('fn_announce_recording', 'false');
     localStorage.setItem('fn_live_captions', 'off'); localStorage.setItem('fn_seen_intro', '1'); localStorage.setItem('fn_system_audio_pref', 'blackhole');
@@ -111,7 +111,7 @@ app.whenReady().then(async () => {
     await run(`document.getElementById('stop-btn').click(); true`)
     await until('the recording saved', () => visible('start-btn'), 30000)
     console.log('  ..  status:', await run(`document.getElementById('status') ? document.getElementById('status').textContent : ''`))
-    const dir = await until('the recording folder', () => fs.existsSync(recordings) && newest(), 20000)
+    const dir = await until('the recording folder', () => fs.existsSync(recordings()) && newest(), 20000)
     const meta = await until('the segments on disk', () => { const m = readMeta(dir); return m.segments.some((s) => s.track === 'mic') && m }, 20000)
     assert.ok(!meta.segments.some((s) => s.track === 'video'), 'audio only')
     assert.equal(meta.video, undefined)
@@ -136,7 +136,7 @@ app.whenReady().then(async () => {
   await delay(66000)
   await run(`document.getElementById('stop-btn').click(); true`)
   await until('the recording to be saved', () => visible('start-btn'), 30000)
-  const dir = await until('the recording folder', () => fs.existsSync(recordings) && newest(), 20000)
+  const dir = await until('the recording folder', () => fs.existsSync(recordings()) && newest(), 20000)
   await until('the last segments on disk', () => {
     const m = readMeta(dir)
     return ['mic', 'video'].every((t) => m.segments.some((s) => s.track === t && s.seq === 1)) && m
@@ -153,7 +153,7 @@ app.whenReady().then(async () => {
   }
   assert.deepEqual(meta.video, { name: picked })
   for (const part of video) {
-    const file = path.join(recordings, dir, `video-${String(part.seq).padStart(4, '0')}.webm`)
+    const file = path.join(recordings(), dir, `video-${String(part.seq).padStart(4, '0')}.webm`)
     const probe = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_streams', '-show_format', '-of', 'json', file], { encoding: 'utf8' }))
     const stream = probe.streams.find((s) => s.codec_type === 'video')
     assert.ok(stream, `part ${part.seq} has a video stream`)

@@ -56,24 +56,39 @@ test('refuses what cannot be kept, and says why', (t) => {
 
 test('stops at the hold limit and keeps what it has', (t) => {
   const box = createOutbox(path.join(folder(t), 'notes-outbox.json'))
-  for (let i = 0; i < HOLD_MAX; i++) assert.equal(box.add(`note ${i}`, null).ok, true)
-  assert.deepEqual(box.add('one more', null), { ok: false, reason: 'full' })
+  for (let i = 0; i < HOLD_MAX; i++) assert.equal(box.add(`note ${i}`, A).ok, true)
+  assert.deepEqual(box.add('one more', A), { ok: false, reason: 'full' })
   assert.equal(box.count(), HOLD_MAX)
+  assert.equal(box.count(A), HOLD_MAX)
+  assert.equal(box.count(B), 0)
 })
 
-test('oldest first, and never to another account', (t) => {
-  const box = createOutbox(path.join(folder(t), 'notes-outbox.json'))
+test('oldest first, scoped per account, and legacy unscoped notes never leak to another user', (t) => {
+  const file = path.join(folder(t), 'notes-outbox.json')
+  // Seed a legacy unscoped note (account: null) left on disk by an older version.
+  const legacyRef = 'c'.repeat(32)
+  fs.writeFileSync(file, JSON.stringify([{ ref: legacyRef, text: 'legacy unscoped note', at: 1, account: null }]))
+
+  const box = createOutbox(file)
+  // Refuses creating new unscoped notes while signed out.
+  assert.deepEqual(box.add('written while signed out', null), { ok: false, reason: 'signed_out' })
+  assert.deepEqual(box.add('written while signed out', ''), { ok: false, reason: 'signed_out' })
+
   const mine = box.add('mine', A).ref
   const theirs = box.add('theirs', B).ref
-  const signedOut = box.add('written while signed out', null).ref
+  assert.equal(box.count(A), 1)
+  assert.equal(box.count(B), 1)
+  assert.equal(box.count(null), 0)
   assert.equal(box.next(A).ref, mine)
   assert.equal(box.next(B).ref, theirs)
-  assert.equal(box.next(null).ref, signedOut, 'with no account known, only a note that names none')
+  assert.equal(box.next(null), null, 'signed out receives no notes')
   assert.equal(box.remove(mine), true)
-  assert.equal(box.next(A).ref, signedOut, "a note written while signed out goes to whoever signs in")
-  assert.equal(box.remove(signedOut), true)
-  assert.equal(box.next(A), null)
-  assert.equal(box.count(), 1, "the other account's note is still waiting")
+  assert.equal(box.next(A), null, 'legacy unscoped note never leaks to A')
+  assert.equal(box.remove(theirs), true)
+  assert.equal(box.next(B), null, 'legacy unscoped note never leaks to B')
+  assert.equal(box.count(A), 0)
+  assert.equal(box.count(B), 0)
+  assert.equal(box.count(), 1, 'legacy unscoped row remains untouched on disk without leaking')
   assert.equal(box.remove('not-a-ref'), false)
 })
 

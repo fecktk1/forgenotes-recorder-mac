@@ -12,7 +12,7 @@ on:
       - 'v*'
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: macos-release-${{ github.ref }}
@@ -47,9 +47,11 @@ jobs:
     # slow enough to matter; the build itself is a few minutes of that.
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
           cache: npm
@@ -77,10 +79,11 @@ jobs:
           fi
           test -d node_modules/electron/dist
 
-      - name: Audit dependencies and verify Electron media runtime and capture timing
+      - name: Audit dependencies and verify Electron media runtime, shell hardening and capture timing
         run: |
           npm run audit:gate
           npm run test:media-runtime
+          npm run test:shell
           npm run test:capture-runtime
           npm run test:layout
           npm run test:surfaces
@@ -92,15 +95,19 @@ jobs:
       # columns, and a wrapped value stops looking like base64 to electron-builder — which
       # then treats it as a FILE PATH and fails with "<secret> doesn't exist", masked in the
       # log so the real cause is invisible. Decoding here tolerates wrapped or unwrapped
-      # input. runner.temp is wiped when the job ends.
+      # input. Passed via env + umask 077 + printf (never direct shell interpolation).
       - name: Stage signing secrets
+        env:
+          MAC_CERT_P12_BASE64: ${{ secrets.MAC_CERT_P12_BASE64 }}
+          APPLE_API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
         run: |
-          echo "${{ secrets.MAC_CERT_P12_BASE64 }}" | base64 --decode > "${{ runner.temp }}/cert.p12"
-          echo "${{ secrets.APPLE_API_KEY_BASE64 }}" | base64 --decode > "${{ runner.temp }}/AuthKey.p8"
+          umask 077
+          printf '%s' "$MAC_CERT_P12_BASE64" | base64 --decode > "${RUNNER_TEMP}/cert.p12"
+          printf '%s' "$APPLE_API_KEY_BASE64" | base64 --decode > "${RUNNER_TEMP}/AuthKey.p8"
           # Fail here, with a clear message, rather than deep inside electron-builder.
-          test -s "${{ runner.temp }}/cert.p12" || { echo "MAC_CERT_P12_BASE64 decoded to nothing" >&2; exit 1; }
-          test -s "${{ runner.temp }}/AuthKey.p8" || { echo "APPLE_API_KEY_BASE64 decoded to nothing" >&2; exit 1; }
-          head -c 4 "${{ runner.temp }}/AuthKey.p8" | grep -q -- "----" || { echo "APPLE_API_KEY_BASE64 is not a PEM key" >&2; exit 1; }
+          test -s "${RUNNER_TEMP}/cert.p12" || { echo "MAC_CERT_P12_BASE64 decoded to nothing" >&2; exit 1; }
+          test -s "${RUNNER_TEMP}/AuthKey.p8" || { echo "APPLE_API_KEY_BASE64 decoded to nothing" >&2; exit 1; }
+          head -c 4 "${RUNNER_TEMP}/AuthKey.p8" | grep -q -- "----" || { echo "APPLE_API_KEY_BASE64 is not a PEM key" >&2; exit 1; }
 
       # The widget extension is native Swift, built and signed on its own before the app is
       # packed (scripts/build-widget.sh says why). It needs the Developer ID identity before
@@ -109,13 +116,14 @@ jobs:
         env:
           CSC_KEY_PASSWORD: ${{ secrets.MAC_CERT_P12_PASSWORD }}
         run: |
+          umask 077
           brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
-          keychain="${{ runner.temp }}/widget-signing.keychain-db"
+          keychain="${RUNNER_TEMP}/widget-signing.keychain-db"
           keychain_password="$(uuidgen)"
           security create-keychain -p "$keychain_password" "$keychain"
           security set-keychain-settings -lut 3600 "$keychain"
           security unlock-keychain -p "$keychain_password" "$keychain"
-          security import "${{ runner.temp }}/cert.p12" -k "$keychain" -P "$CSC_KEY_PASSWORD" -T /usr/bin/codesign >/dev/null
+          security import "${RUNNER_TEMP}/cert.p12" -k "$keychain" -P "$CSC_KEY_PASSWORD" -T /usr/bin/codesign >/dev/null
           security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" >/dev/null
           security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
           identity="$(security find-identity -v -p codesigning "$keychain" | awk '/Developer ID Application/ { print $2; exit }')"
@@ -141,8 +149,8 @@ jobs:
       - name: Remove signing secrets
         if: always()
         run: |
-          rm -f "${{ runner.temp }}/AuthKey.p8" "${{ runner.temp }}/cert.p12"
-          security delete-keychain "${{ runner.temp }}/widget-signing.keychain-db" 2>/dev/null || true
+          rm -f "${RUNNER_TEMP}/AuthKey.p8" "${RUNNER_TEMP}/cert.p12"
+          security delete-keychain "${RUNNER_TEMP}/widget-signing.keychain-db" 2>/dev/null || true
 
       # Without latest-mac.yml every installed copy silently stops updating, and nothing
       # else in the job would fail. Check for it explicitly.
@@ -156,7 +164,7 @@ jobs:
         working-directory: release
         run: shasum -a 256 ForgeNotes-Recorder.dmg > ForgeNotes-Recorder.dmg.sha256
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ForgeNotes-Recorder-macOS-${{ github.sha }}
           path: |
@@ -164,10 +172,26 @@ jobs:
             release/ForgeNotes-Recorder.dmg.sha256
             release/ForgeNotes-Recorder.zip
             release/latest-mac.yml
+            release/*.blockmap
           if-no-files-found: error
 
+  publish:
+    needs: [gate, build]
+    if: needs.gate.outputs.build == 'true' && (startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ForgeNotes-Recorder-macOS-${{ github.sha }}
+          path: release
+
       - name: Publish release
-        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
         # The zip and latest-mac.yml are what electron-updater reads; the DMG is only for
         # humans doing a first install. Blockmaps make updates differential when present.
         # Tag push: publish exactly that tag (--verify-tag, unchanged behavior). Manual

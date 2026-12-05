@@ -2,12 +2,12 @@
 // identical.
 //
 // A quick note is written here the moment Enter is pressed, before anything is sent, so it
-// survives a dropped connection, being signed out, a crash or a quit. The recorder page
-// uploads each one and it is removed only when the server has it. Nothing is ever dropped
-// because an upload failed: a note leaves this file by being stored, and no other way.
+// survives a dropped connection, a crash or a quit. Every note is bound to the signed-in
+// account that wrote it, so notes and waiting counts never leak across users on a shared
+// machine (legacy unscoped notes with account: null are never handed to any signed-in user).
 //
-// One small JSON file in the app's own data folder, replaced whole (written beside itself,
-// then renamed) so a crash mid-write leaves the last good copy.
+// One small JSON file in the app's own data folder, replaced whole (written beside itself
+// with 0600 permissions, then renamed) so a crash mid-write leaves the last good copy.
 'use strict'
 
 const fs = require('node:fs')
@@ -21,6 +21,12 @@ const HOLD_MAX = 500 // notes kept waiting; reaching it means uploads have faile
 function cleanText(value) {
   if (typeof value !== 'string') return ''
   return value.replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').trim()
+}
+
+function normalizeAccount(value) {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim().toLowerCase()
+  return trimmed || null
 }
 
 function createOutbox(file) {
@@ -40,7 +46,7 @@ function createOutbox(file) {
             ref: row.ref,
             text: text.slice(0, TEXT_MAX),
             at: Number.isFinite(row.at) ? row.at : Date.now(),
-            account: typeof row.account === 'string' && row.account ? row.account : null,
+            account: normalizeAccount(row.account),
           })
         }
       }
@@ -55,22 +61,24 @@ function createOutbox(file) {
   }
 
   function save() {
-    const temp = `${file}.${process.pid}.tmp`
-    fs.mkdirSync(path.dirname(file), { recursive: true })
+    const temp = `${file}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
     fs.writeFileSync(temp, JSON.stringify(items), { mode: 0o600 })
     fs.renameSync(temp, file)
   }
 
   return {
     // Keeps the note and answers { ok: true, ref }, or says why not:
-    // 'empty', 'too_long' (over the server's limit), 'full', 'disk' (could not be written).
+    // 'signed_out', 'empty', 'too_long' (over the server's limit), 'full', 'disk'.
     add(value, account) {
+      const owner = normalizeAccount(account)
+      if (!owner) return { ok: false, reason: 'signed_out' }
       const text = cleanText(value)
       if (!text) return { ok: false, reason: 'empty' }
       if (text.length > TEXT_MAX) return { ok: false, reason: 'too_long' }
       const list = load()
       if (list.length >= HOLD_MAX) return { ok: false, reason: 'full' }
-      const item = { ref: crypto.randomBytes(16).toString('hex'), text, at: Date.now(), account: typeof account === 'string' && account ? account : null }
+      const item = { ref: crypto.randomBytes(16).toString('hex'), text, at: Date.now(), account: owner }
       list.push(item)
       try {
         save()
@@ -95,12 +103,24 @@ function createOutbox(file) {
       }
       return true
     },
-    // The oldest note this account may upload: its own, or one written while signed out.
+    // The oldest note belonging strictly to this account (never unscoped or another user's).
     next(account, skip) {
-      return load().find((item) => (!item.account || item.account === account) && !(skip && skip.has(item.ref))) || null
+      const owner = normalizeAccount(account)
+      if (!owner) return null
+      return load().find((item) => item.account === owner && !(skip && skip.has(item.ref))) || null
     },
-    count: () => load().length,
-    list: () => load().map((item) => ({ ...item })),
+    count(account) {
+      if (arguments.length === 0) return load().length
+      const owner = normalizeAccount(account)
+      if (!owner) return 0
+      return load().filter((item) => item.account === owner).length
+    },
+    list(account) {
+      if (arguments.length === 0) return load().map((item) => ({ ...item }))
+      const owner = normalizeAccount(account)
+      if (!owner) return []
+      return load().filter((item) => item.account === owner).map((item) => ({ ...item }))
+    },
   }
 }
 

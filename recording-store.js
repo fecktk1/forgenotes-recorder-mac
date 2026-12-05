@@ -1,3 +1,6 @@
+'use strict'
+
+const crypto = require('node:crypto')
 const fs = require('node:fs/promises')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
@@ -5,6 +8,8 @@ const { cleanSpans } = require('./renderer/mic-mute')
 
 // Why a recording ended, as the renderer reports it at Stop.
 const STOP_REASONS = new Set(['manual', 'silence', 'save_failed', 'device_lost', 'quit'])
+const RETRYABLE_RENAME_CODES = new Set(['EBUSY', 'EPERM', 'EACCES'])
+const DEFAULT_RENAME_RETRY_DELAYS_MS = [25, 50, 100, 200]
 
 // The fields a finished recording may add to its meta.json, from the renderer: when it
 // ended (sent to the server as ended_at), why, and the stretches in which the microphone was
@@ -19,8 +24,12 @@ function finishDetails(details) {
   return out
 }
 
-function recordingStore(root) {
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+function recordingStore(root, options = {}) {
   root = path.resolve(root)
+  const renameFn = typeof options.renameFn === 'function' ? options.renameFn : fs.rename
+  const retryDelaysMs = Array.isArray(options.retryDelaysMs) ? options.retryDelaysMs : DEFAULT_RENAME_RETRY_DELAYS_MS
   const queues = new Map()
   function directory(id) {
     if (!/^[a-zA-Z0-9_-]+$/.test(String(id || ''))) throw new Error('invalid_local_id')
@@ -32,11 +41,41 @@ function recordingStore(root) {
     if (!['mic', 'system', 'mixed', 'video'].includes(s.track) || !Number.isSafeInteger(s.seq) || s.seq < 0) throw new Error('invalid_segment')
     return `${s.track}-${String(s.seq).padStart(4, '0')}.webm`
   }
+  async function renameWithRetry(temp, file) {
+    let lastError = null
+    for (let attempt = 0; attempt <= retryDelaysMs.length; attempt++) {
+      try {
+        await renameFn(temp, file)
+        return
+      } catch (error) {
+        lastError = error
+        if (!error || !RETRYABLE_RENAME_CODES.has(error.code) || attempt === retryDelaysMs.length) {
+          throw error
+        }
+        await delay(retryDelaysMs[attempt])
+      }
+    }
+    throw lastError
+  }
   async function atomic(file, data) {
-    const temp = file + '.partial'
-    const handle = await fs.open(temp, 'w')
-    try { await handle.writeFile(data); await handle.sync() } finally { await handle.close() }
-    await fs.rename(temp, file)
+    const temp = `${file}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.partial`
+    const handle = await fs.open(temp, 'w', 0o600)
+    try {
+      await handle.writeFile(data)
+      try { await handle.chmod(0o600) } catch { /* best effort on non-POSIX */ }
+      await handle.sync()
+    } catch (error) {
+      await handle.close().catch(() => {})
+      await fs.unlink(temp).catch(() => {})
+      throw error
+    }
+    await handle.close()
+    try {
+      await renameWithRetry(temp, file)
+    } catch (error) {
+      await fs.unlink(temp).catch(() => {})
+      throw error
+    }
   }
   async function metadata(id) { return JSON.parse(await fs.readFile(path.join(directory(id), 'meta.json'), 'utf8')) }
   function serialize(id, action) {
@@ -49,7 +88,9 @@ function recordingStore(root) {
   async function checkpoint(id, meta, segment) {
     return serialize(id, async () => {
       const dir = directory(id)
-      await fs.mkdir(dir, { recursive: true })
+      await fs.mkdir(root, { recursive: true, mode: 0o700 })
+      await fs.mkdir(dir, { recursive: true, mode: 0o700 })
+      try { await fs.chmod(dir, 0o700) } catch { /* best effort on non-POSIX */ }
       let saved = { ...meta, segments: [], state: 'recording' }
       try { saved = await metadata(id) } catch (error) { if (error.code !== 'ENOENT') throw error }
       const filename = segmentName(segment)

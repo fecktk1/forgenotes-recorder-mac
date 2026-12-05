@@ -261,7 +261,7 @@ test('echo measurement finds the delay and the level of speaker sound in the mic
 
 // ---- contracts between the files: things a refactor must not quietly undo.
 const root = path.join(__dirname, '..')
-const read = (file) => fs.readFileSync(path.join(root, file), 'utf8')
+const read = (file) => fs.readFileSync(path.join(root, file), 'utf8').replace(/\r\n/g, '\n')
 
 test('the two capture paths cannot both be opened for one recording', () => {
   const app = read('renderer/app.js')

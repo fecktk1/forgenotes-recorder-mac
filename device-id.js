@@ -31,10 +31,10 @@ function createDeviceIdStore({ dir, prefix, randomUUID = () => crypto.randomUUID
   async function create() {
     const id = `${prefix}-${randomUUID()}`
     if (!DEVICE_ID_PATTERN.test(id)) throw new Error('generated device id does not match the server pattern')
-    await fs.mkdir(dir, { recursive: true })
+    await fs.mkdir(dir, { recursive: true, mode: 0o700 })
     // Written whole, then renamed into place, so a crash never leaves half an id.
     const tmp = `${file}.${process.pid}.${Date.now()}.tmp`
-    await fs.writeFile(tmp, id, 'utf8')
+    await fs.writeFile(tmp, id, { encoding: 'utf8', mode: 0o600 })
     await fs.rename(tmp, file)
     // Read back: if two launches raced, the id on disk is the one from now on.
     return read()

@@ -60,11 +60,6 @@ const seeds = [
 // A window an earlier version left at 900 x 520 (below today's smallest height).
 fs.mkdirSync(userData, { recursive: true })
 fs.writeFileSync(path.join(userData, 'window-state.json'), JSON.stringify({ width: 900, height: 520 }))
-for (const seed of seeds) {
-  const dir = path.join(userData, 'recordings', seed.id)
-  fs.mkdirSync(dir, { recursive: true })
-  if (seed.meta) fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify(seed.meta))
-}
 
 app.on('browser-window-created', (_event, window) => {
   window.hide()
@@ -243,6 +238,13 @@ app.whenReady().then(async () => {
 
   await click('local-record-btn')
   await until('the device check', `document.getElementById('pf-mic') && !/Checking/.test(document.getElementById('pf-mic').textContent)`)
+  const recRoot = (typeof global.__forgenotesRecDir === 'function' && global.__forgenotesRecDir()) || path.join(userData, 'recordings')
+  for (const seed of seeds) {
+    const dir = path.join(recRoot, seed.id)
+    fs.mkdirSync(dir, { recursive: true })
+    if (seed.meta) fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify(seed.meta))
+  }
+  await js(`refreshPending(); true`)
   if (await exists('first-run')) {
     if (await js(`!document.getElementById('first-run').classList.contains('hidden')`)) {
       await check('first run')
@@ -302,7 +304,7 @@ app.whenReady().then(async () => {
         { key: 'p3', title: 'Weekly product sync with sales and support', at: soon(125), now: false },
       ]
     }
-    await js(`window.desktop.noteSnapshot([1, 2, 3].map((n) => ({ id: 'bbbbbbbb-1111-4222-8333-44444444444' + n, title: 'Note ' + n, at: new Date().toISOString() }))); true`)
+    await js(`window.desktop.noteAccount('11111111-2222-4333-8444-555555555555'); window.desktop.noteSnapshot([1, 2, 3].map((n) => ({ id: 'bbbbbbbb-1111-4222-8333-44444444444' + n, title: 'Note ' + n, at: new Date().toISOString() }))); true`)
     shell.refresh()
     if (!pop.isVisible()) shell.togglePopover()
     const inPop = (code) => pop.webContents.executeJavaScript(code, true)
@@ -344,7 +346,7 @@ app.whenReady().then(async () => {
     await click('settings-open')
     shell.setTestWorkArea(null)
     if (calendar) calendar.upcoming = upcomingWas
-    await js(`window.desktop.noteSnapshot([]); true`)
+    await js(`window.desktop.noteSnapshot([]); window.desktop.noteAccount(null); true`)
     shell.refresh()
     if (pop.isVisible()) shell.togglePopover()
   }
