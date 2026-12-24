@@ -2,26 +2,39 @@ name: Launch the built app on an older macOS
 
 # The app carries an app-group entitlement for its widget. An entitlement the system refuses
 # kills an app as it starts, and the release build is only checked on the newest runner.
-# This starts an already-built, notarized DMG (a draft release) on the oldest macOS runner
-# GitHub offers and sees that it stays running. Run it against a draft before publishing.
+# This starts an already-built, notarized DMG on older macOS runners and confirms it stays up.
+# Automatically chains after a successful tagged "Build macOS release" push run, and also
+# supports manual workflow_dispatch against a specific release tag.
 
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Release tag or draft tag (untagged-...) whose DMG to start
+        description: Release tag whose DMG to verify (e.g. v0.20.1)
         required: true
-  push:
-    branches:
-      - feat/mac-widget
-    paths:
-      - .github/workflows/verify-launch-older-macos.yml
+  workflow_run:
+    workflows:
+      - Build macOS release
+    types:
+      - completed
 
 permissions:
-  contents: write # drafts are only visible with write access
+  contents: read
+
+concurrency:
+  group: verify-older-macos-${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_branch || inputs.tag || github.run_id }}
+  cancel-in-progress: false
 
 jobs:
   launch:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (
+        github.event_name == 'workflow_run' &&
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        startsWith(github.event.workflow_run.head_branch, 'v')
+      )
     strategy:
       fail-fast: false
       matrix:
@@ -29,24 +42,103 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
-      - name: Download the DMG
+      - name: Checkout repository metadata (read-only)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Resolve and verify release tag
+        id: resolve_tag
         env:
           GH_TOKEN: ${{ github.token }}
-          # On a push this checks the draft the widget branch built on 30 Nov 2026.
-          TAG: ${{ inputs.tag || 'untagged-3927d0d55741d6ba3514' }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          WORKFLOW_RUN_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          WORKFLOW_RUN_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "workflow_run" ]]; then
+            TAG="$WORKFLOW_RUN_BRANCH"
+          else
+            TAG="$INPUT_TAG"
+          fi
+
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; then
+            echo "Refusing invalid or non-release tag: '$TAG'" >&2
+            exit 1
+          fi
+
+          # Verify the tag ref exists, resolves to expected SHA (for workflow_run), and is signed/verified
+          ref_json="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}")"
+          obj_type="$(printf '%s' "$ref_json" | jq -r '.object.type')"
+          obj_sha="$(printf '%s' "$ref_json" | jq -r '.object.sha')"
+
+          if [[ "$obj_type" == "tag" ]]; then
+            tag_json="$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${obj_sha}")"
+            target_sha="$(printf '%s' "$tag_json" | jq -r '.object.sha')"
+            tag_verified="$(printf '%s' "$tag_json" | jq -r '.verification.verified // false')"
+          else
+            target_sha="$obj_sha"
+            tag_verified="false"
+          fi
+
+          commit_verified="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${target_sha}" --jq '.commit.verification.verified // false')"
+
+          if [[ "$EVENT_NAME" == "workflow_run" ]]; then
+            if [[ "$target_sha" != "$WORKFLOW_RUN_SHA" ]]; then
+              echo "Tag '${TAG}' points to ${target_sha}, not workflow_run head_sha ${WORKFLOW_RUN_SHA}" >&2
+              exit 1
+            fi
+            if [[ "$tag_verified" != "true" && "$commit_verified" != "true" ]]; then
+              echo "Refusing unsigned/unverified release tag '${TAG}' (tag_verified=${tag_verified}, commit_verified=${commit_verified})" >&2
+              exit 1
+            fi
+          fi
+
+          echo "Verified tag=${TAG} target_sha=${target_sha} tag_verified=${tag_verified} commit_verified=${commit_verified}"
+          printf 'tag=%s\n' "$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Download DMG and verify SHA-256 checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.resolve_tag.outputs.tag }}
+        run: |
+          set -euo pipefail
           sw_vers
-          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern ForgeNotes-Recorder.dmg --dir "$RUNNER_TEMP"
-          ls -la "$RUNNER_TEMP/ForgeNotes-Recorder.dmg"
+          gh release download "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern ForgeNotes-Recorder.dmg \
+            --pattern ForgeNotes-Recorder.dmg.sha256 \
+            --dir "$RUNNER_TEMP"
+          test -s "$RUNNER_TEMP/ForgeNotes-Recorder.dmg"
+          test -s "$RUNNER_TEMP/ForgeNotes-Recorder.dmg.sha256"
+          (
+            cd "$RUNNER_TEMP"
+            shasum -a 256 -c ForgeNotes-Recorder.dmg.sha256
+          )
+          ls -la "$RUNNER_TEMP/ForgeNotes-Recorder.dmg" "$RUNNER_TEMP/ForgeNotes-Recorder.dmg.sha256"
 
       - name: Gatekeeper, the widget, and a start that stays up
         run: |
           set -euo pipefail
           mount="$(mktemp -d)"
-          hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$RUNNER_TEMP/ForgeNotes-Recorder.dmg" >/dev/null
           work="$(mktemp -d)"
+          mounted=0
+          cleanup() {
+            if (( mounted == 1 )); then
+              hdiutil detach "$mount" -quiet 2>/dev/null || hdiutil detach "$mount" -force -quiet 2>/dev/null || true
+            fi
+            rm -rf "$mount" "$work"
+          }
+          trap cleanup EXIT INT TERM
+
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$RUNNER_TEMP/ForgeNotes-Recorder.dmg" >/dev/null
+          mounted=1
           cp -R "$mount/ForgeNotes Recorder.app" "$work/"
           hdiutil detach "$mount" >/dev/null
+          mounted=0
+
           app="$work/ForgeNotes Recorder.app"
           codesign --verify --deep --strict "$app"
           spctl --assess -vvv --type exec "$app" 2>&1 | tee "$work/spctl.txt"
