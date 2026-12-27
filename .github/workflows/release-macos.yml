@@ -232,6 +232,6 @@ jobs:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.publish.outputs.tag != ''
     permissions:
       contents: read
-    uses: ./.github/workflows/verify-launch-older-macos.yml
+    uses: ./.github/workflows/verify-launch-older-macos.yml # zizmor: ignore[self-repository]
     with:
       tag: ${{ needs.publish.outputs.tag }}
