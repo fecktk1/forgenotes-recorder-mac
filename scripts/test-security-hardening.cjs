@@ -306,10 +306,12 @@ test('CC-4: release-macos.yml isolates contents:write, pins actions to 40-char S
   assert.doesNotMatch(buildSection, /contents: write/)
   assert.match(publishSection, /permissions:\n\s+contents: write/)
 
-  // Every uses: line is pinned to a 40-char hex SHA with a version comment.
+  // Every external uses: line is pinned to a 40-char hex SHA with a version comment
+  // (local ./.github/workflows/ reusable calls are implicitly pinned to github.sha).
   const usesLines = yml.match(/^\s*-?\s*uses:\s*.+$/gm) || []
   assert.ok(usesLines.length >= 4)
   for (const line of usesLines) {
+    if (/uses:\s*\.\/\.github\/workflows\//.test(line)) continue
     assert.match(line, /@[0-9a-f]{40}\s+#\s*v\d+/, `action must be SHA-pinned: ${line.trim()}`)
   }
 

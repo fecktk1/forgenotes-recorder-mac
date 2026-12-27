@@ -100,6 +100,7 @@ fi
 # Microphone and call audio: the app's own permission sentences and the audio-input
 # entitlement on the app and every helper (see the script for why each matters).
 bash "$(dirname "${BASH_SOURCE[0]}")/verify-call-audio-bundle.sh" "$app_path"
+node "$(dirname "${BASH_SOURCE[0]}")/verify-fuses.mjs" "$app_path/Contents/MacOS/ForgeNotes Recorder"
 
 # Hardened Runtime security boundary: forbidden dyld injection, library-validation bypass,
 # and unsigned-executable-memory entitlements must never reappear in source plists or any

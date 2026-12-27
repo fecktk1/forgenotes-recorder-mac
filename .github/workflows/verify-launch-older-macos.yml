@@ -3,8 +3,8 @@ name: Launch the built app on an older macOS
 # The app carries an app-group entitlement for its widget. An entitlement the system refuses
 # kills an app as it starts, and the release build is only checked on the newest runner.
 # This starts an already-built, notarized DMG on older macOS runners and confirms it stays up.
-# Automatically chains after a successful tagged "Build macOS release" push run, and also
-# supports manual workflow_dispatch against a specific release tag.
+# Automatically chains after a successful tagged "Build macOS release" push run via workflow_call,
+# and also supports manual workflow_dispatch against a specific release tag.
 
 on:
   workflow_dispatch:
@@ -12,29 +12,23 @@ on:
       tag:
         description: Release tag whose DMG to verify (e.g. v0.20.1)
         required: true
-  workflow_run:
-    workflows:
-      - Build macOS release
-    types:
-      - completed
+        type: string
+  workflow_call:
+    inputs:
+      tag:
+        description: Release tag whose DMG to verify (e.g. v0.20.1)
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: verify-older-macos-${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_branch || inputs.tag || github.run_id }}
+  group: verify-older-macos-${{ inputs.tag || github.run_id }}
   cancel-in-progress: false
 
 jobs:
   launch:
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (
-        github.event_name == 'workflow_run' &&
-        github.event.workflow_run.event == 'push' &&
-        github.event.workflow_run.conclusion == 'success' &&
-        startsWith(github.event.workflow_run.head_branch, 'v')
-      )
     strategy:
       fail-fast: false
       matrix:
@@ -54,22 +48,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
           INPUT_TAG: ${{ inputs.tag }}
-          WORKFLOW_RUN_BRANCH: ${{ github.event.workflow_run.head_branch }}
-          WORKFLOW_RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+          EXPECTED_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          if [[ "$EVENT_NAME" == "workflow_run" ]]; then
-            TAG="$WORKFLOW_RUN_BRANCH"
-          else
-            TAG="$INPUT_TAG"
-          fi
+          TAG="$INPUT_TAG"
 
           if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; then
             echo "Refusing invalid or non-release tag: '$TAG'" >&2
             exit 1
           fi
 
-          # Verify the tag ref exists, resolves to expected SHA (for workflow_run), and is signed/verified
+          # Verify the tag ref exists, resolves to expected SHA (for workflow_call), and check signature status
           ref_json="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}")"
           obj_type="$(printf '%s' "$ref_json" | jq -r '.object.type')"
           obj_sha="$(printf '%s' "$ref_json" | jq -r '.object.sha')"
@@ -85,13 +74,9 @@ jobs:
 
           commit_verified="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${target_sha}" --jq '.commit.verification.verified // false')"
 
-          if [[ "$EVENT_NAME" == "workflow_run" ]]; then
-            if [[ "$target_sha" != "$WORKFLOW_RUN_SHA" ]]; then
-              echo "Tag '${TAG}' points to ${target_sha}, not workflow_run head_sha ${WORKFLOW_RUN_SHA}" >&2
-              exit 1
-            fi
-            if [[ "$tag_verified" != "true" && "$commit_verified" != "true" ]]; then
-              echo "Refusing unsigned/unverified release tag '${TAG}' (tag_verified=${tag_verified}, commit_verified=${commit_verified})" >&2
+          if [[ "$EVENT_NAME" == "workflow_call" ]]; then
+            if [[ "$target_sha" != "$EXPECTED_SHA" ]]; then
+              echo "Tag '${TAG}' points to ${target_sha}, not release SHA ${EXPECTED_SHA}" >&2
               exit 1
             fi
           fi

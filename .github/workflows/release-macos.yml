@@ -181,6 +181,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    outputs:
+      tag: ${{ steps.publish_release.outputs.tag }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -192,6 +194,7 @@ jobs:
           path: release
 
       - name: Publish release
+        id: publish_release
         # The zip and latest-mac.yml are what electron-updater reads; the DMG is only for
         # humans doing a first install. Blockmaps make updates differential when present.
         # Tag push: publish exactly that tag (--verify-tag, unchanged behavior). Manual
@@ -219,6 +222,16 @@ jobs:
             "${EXTRA[@]}" \
             --title "$TAG — macOS" \
             --notes-file INTERNAL_INSTALL.md
+          printf 'tag=%s\n' "$TAG" >> "$GITHUB_OUTPUT"
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_DRAFT: ${{ github.event_name == 'workflow_dispatch' && inputs.draft }}
+
+  verify-older-macos:
+    needs: [publish]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.publish.outputs.tag != ''
+    permissions:
+      contents: read
+    uses: ./.github/workflows/verify-launch-older-macos.yml
+    with:
+      tag: ${{ needs.publish.outputs.tag }}
