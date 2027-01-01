@@ -1,0 +1,24 @@
+{
+  "repo": "forgenotes-recorder-mac",
+  "always_safe_globs": [
+    "package.json",
+    "package-lock.json",
+    ".github/workflows/**"
+  ],
+  "subsystems": {
+    "app": {
+      "paths": [
+        "*.js",
+        "scripts/**",
+        "build/**",
+        "package*.json"
+      ]
+    },
+    "docs": {
+      "paths": [
+        "*.md",
+        "docs/**"
+      ]
+    }
+  }
+}

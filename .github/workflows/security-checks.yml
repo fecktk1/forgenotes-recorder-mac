@@ -13,7 +13,46 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  stratum-plan:
+    name: STRATUM Optical Prism Gate
+    if: >-
+      ${{ github.actor != 'dependabot[bot]'
+      && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: [self-hosted, linux, fleet-ci]
+    timeout-minutes: 5
+    outputs:
+      tier: ${{ steps.plan.outputs.tier }}
+      stratum_used: ${{ steps.plan.outputs.stratum_used }}
+      doc_only: ${{ steps.plan.outputs.doc_only }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Compute Optical Prism CI plan and fracture audit
+        id: plan
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          BASE_SHA="${PR_BASE_SHA:-$PUSH_BEFORE_SHA}"
+          ARGS=(plan --repo-dir . --event "$EVENT_NAME" --ref "$REF_NAME" --head "$HEAD_SHA" --fail-on-break --gauntlet --github-output "$GITHUB_OUTPUT")
+          if [ -n "$BASE_SHA" ] && [ "$BASE_SHA" != "0000000000000000000000000000000000000000" ]; then
+            ARGS+=(--base "$BASE_SHA")
+          fi
+          python3 tools/stratum_ci_gate.py "${ARGS[@]}"
+
   verify:
+    needs: [stratum-plan]
+    if: >-
+      ${{ !cancelled()
+      && (needs.stratum-plan.result == 'success' || needs.stratum-plan.result == 'skipped')
+      && (github.event_name != 'pull_request' || needs.stratum-plan.outputs.stratum_used != 'true' || needs.stratum-plan.outputs.doc_only != 'true') }}
     # The maintainer's MacBook (self-hosted, label in the MAC_RUNNER variable) for work that
     # comes from this repository itself: it starts in seconds, where GitHub's macOS machines
     # often queue for 10 to 15 minutes. A pull request from a fork and Dependabot always run
