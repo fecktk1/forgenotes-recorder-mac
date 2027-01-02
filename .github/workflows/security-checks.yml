@@ -18,7 +18,7 @@ jobs:
     if: >-
       ${{ github.actor != 'dependabot[bot]'
       && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-    runs-on: [self-hosted, linux, fleet-ci]
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       tier: ${{ steps.plan.outputs.tier }}
@@ -53,13 +53,9 @@ jobs:
       ${{ !cancelled()
       && (needs.stratum-plan.result == 'success' || needs.stratum-plan.result == 'skipped')
       && (github.event_name != 'pull_request' || needs.stratum-plan.outputs.stratum_used != 'true' || needs.stratum-plan.outputs.doc_only != 'true') }}
-    # The maintainer's MacBook (self-hosted, label in the MAC_RUNNER variable) for work that
-    # comes from this repository itself: it starts in seconds, where GitHub's macOS machines
-    # often queue for 10 to 15 minutes. A pull request from a fork and Dependabot always run
-    # on GitHub's machines, so code from outside never runs on that Mac. This repository is
-    # public: Settings, Actions also requires approval for every outside contributor's run.
-    # To send everything back to GitHub's machines, delete the MAC_RUNNER variable.
-    runs-on: ${{ (github.actor != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.MAC_RUNNER) || 'macos-15' }}
+    # Public repository: strictly uses GitHub-hosted Cloud runners (free unlimited minutes;
+    # DifferentBr33dLLC Enterprise self-hosted runner group keeps allows_public_repositories=false).
+    runs-on: macos-15
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
